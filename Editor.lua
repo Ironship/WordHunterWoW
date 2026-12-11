@@ -425,7 +425,7 @@ function Addon.createEditor()
   if Addon.editor then return Addon.editor end
   editor = Addon.CreateNativeWindow("WordHunterWoWEditor", "library", "Word Hunter - Word")
   Addon.editor = editor
-  editor:SetSize(420, 400)
+  editor:SetSize(420, 450)
   editor:SetFrameStrata("FULLSCREEN_DIALOG")
   editor:SetFrameLevel(30)
   editor:SetClampedToScreen(true)
@@ -450,7 +450,7 @@ function Addon.createEditor()
     return true
   end
   Addon.SetupEscapeClose(editor, arrowKeys)
-  Addon.MakeResizable(editor, "editor", 420, 420, 650, 750)
+  Addon.MakeResizable(editor, "editor", 420, 450, 650, 750)
   Addon.PlaceFrame(editor, "editor")
   Addon.ApplyWindowScale("editorScale")
   editor:Hide()
@@ -670,7 +670,7 @@ function Addon.createEditor()
 
   cover.soFar = cover:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
   cover.soFar:SetTextColor(unpack(COLORS.muted))
-  cover.soFar:SetPoint("TOPRIGHT", -20, -20)
+  cover.soFar:SetPoint("TOPRIGHT", -20, -36)
   cover.soFar:SetJustifyH("RIGHT")
 
   -- Declining the question. Not a rating of any kind: sometimes a word is
@@ -679,7 +679,7 @@ function Addon.createEditor()
   -- meaning already on screen what is left is to put the question away.
   cover.show = Addon.createActionButton(cover, LABELS.recallLater)
   cover.show:SetSize(90, Addon.RoleButtonHeight())
-  cover.show:SetPoint("LEFT", copyWord, "RIGHT", 8, 0)
+  cover.show:SetPoint("BOTTOMLEFT", copyWord, "BOTTOMRIGHT", 8, 0)
   cover.show:SetScript("OnClick", function() reveal() end)
 
   -- The number keys, on the cover's own frame. The keys 1 to 5 are the action

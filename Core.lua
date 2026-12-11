@@ -2732,7 +2732,7 @@ Addon.LAYOUT_DEFAULTS = {
     list = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -16, y = -36, w = 420, h = 520 },
     quests = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -16, y = -36, w = 560, h = 460 },
     stats = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -448, y = -36, w = 460, h = 560 },
-    editor = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -448, y = -448, w = 430, h = 400 },
+    editor = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -448, y = -448, w = 430, h = 450 },
     settings = { point = "CENTER", relPoint = "CENTER", x = 0, y = 0, w = 860, h = 580 },
   },
   questlog = {
@@ -2740,7 +2740,7 @@ Addon.LAYOUT_DEFAULTS = {
     list = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -16, y = -36, w = 420, h = 500 },
     quests = { point = "TOPLEFT", relPoint = "TOPLEFT", x = 16, y = -36, w = 560, h = 460 },
     stats = { point = "BOTTOMRIGHT", relPoint = "BOTTOMRIGHT", x = -16, y = 90, w = 460, h = 560 },
-    editor = { point = "CENTER", relPoint = "CENTER", x = 180, y = 50, w = 430, h = 400 },
+    editor = { point = "CENTER", relPoint = "CENTER", x = 180, y = 50, w = 430, h = 450 },
     settings = { point = "CENTER", relPoint = "CENTER", x = 0, y = 0, w = 860, h = 580 },
   },
   -- Reading mode. Centred and much larger, because the point of it is the text.
@@ -2758,7 +2758,7 @@ Addon.LAYOUT_DEFAULTS = {
     list = { point = "TOPRIGHT", relPoint = "TOPRIGHT", x = -16, y = -36, w = 420, h = 520 },
     quests = { point = "TOPLEFT", relPoint = "TOPLEFT", x = 16, y = -36, w = 560, h = 460 },
     stats = { point = "TOPLEFT", relPoint = "TOPLEFT", x = 16, y = -36, w = 460, h = 560 },
-    editor = { point = "BOTTOMRIGHT", relPoint = "BOTTOMRIGHT", x = -16, y = 16, w = 430, h = 400 },
+    editor = { point = "BOTTOMRIGHT", relPoint = "BOTTOMRIGHT", x = -16, y = 16, w = 430, h = 450 },
     -- The settings window is the same in every context: it is opened on
     -- purpose, and centred is where a window opened on purpose belongs.
     settings = { point = "CENTER", relPoint = "CENTER", x = 0, y = 0, w = 860, h = 580 },
