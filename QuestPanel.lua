@@ -13,6 +13,8 @@ local unpack = unpack or table.unpack
 LABELS.questLogButton = "WordHunterWoW - Reader"
 LABELS.questLogButtonTip = "Show this quest's text side by side."
 LABELS.questLogAutoLabel = "Open Reader automatically from the quest log (off by default)"
+LABELS.spokenHighlightLabel = "Highlight words read by Spoken"
+LABELS.spokenHighlightNote = "Follows the Spoken add-on's voiceover and highlights the active word in gold inside the quest panel. Requires Spoken."
 -- Its two neighbours, enOfferOnly and enNoOffer, each name the passage that is
 -- being shown in place of the one asked for. This one is for the record that
 -- holds no passage at all -- a title and nothing else -- so it names nothing
@@ -458,6 +460,14 @@ local lastHighlightIndex
 local lastHighlightOccurrence
 local lastHighlightSentenceOnly
 local selectedHighlight
+local hoveredWordButton
+local spokenSync = {
+  scrollFollow = true,
+  lastSpeaking = false,
+  elapsed = 0,
+}
+local spokenWordKey
+local clearSpokenHighlight
 
 -- Whether the English word beside this one has to stay dark. With the recall
 -- check on, a word that is about to ask for a rating must not have its
@@ -483,11 +493,13 @@ local function paintEnglishHighlight(sentenceIndex, wordTokens)
     if bit:IsShown() then
       if bit.caveat then
         local color = rawget(panel, "whwNativeStyle") and Addon.ReaderInk(panel) or COLORS.caveat
+        bit.whwEnR, bit.whwEnG, bit.whwEnB = color[1], color[2], color[3]
         bit.text:SetTextColor(color[1], color[2], color[3])
         if bit.glow then bit.glow:Hide() end
       elseif sentenceIndex and bit.sentenceIndex == sentenceIndex then
         local isWord = wordTokens and bit.sentenceToken and wordTokens[bit.sentenceToken]
         local color = isWord and wordHl or hl
+        bit.whwEnR, bit.whwEnG, bit.whwEnB = color[1], color[2], color[3]
         bit.text:SetTextColor(color[1], color[2], color[3])
         if not bit.glow then
           bit.glow = bit:CreateTexture(nil, "BACKGROUND")
@@ -497,8 +509,18 @@ local function paintEnglishHighlight(sentenceIndex, wordTokens)
         bit.glow:Show()
         if not first then first = bit end
       else
-        bit.text:SetTextColor(unpack(Addon.ReaderInk(panel)))
+        local ink = Addon.ReaderInk(panel)
+        bit.whwEnR, bit.whwEnG, bit.whwEnB = ink[1], ink[2], ink[3]
+        bit.text:SetTextColor(ink[1], ink[2], ink[3])
         if bit.glow then bit.glow:Hide() end
+      end
+    end
+  end
+  if spokenSync.activeKind == "english" and spokenSync.activeWidgets and Addon.SpokenHighlightColors then
+    local textCol = Addon.SpokenHighlightColors(panel)
+    for _, bit in ipairs(spokenSync.activeWidgets) do
+      if bit:IsShown() then
+        bit.text:SetTextColor(textCol[1], textCol[2], textCol[3])
       end
     end
   end
@@ -554,6 +576,435 @@ function Addon.RevealSelectedHighlight()
   Addon.HighlightEnglishForWord(selectedHighlight[1], selectedHighlight[2], selectedHighlight[3])
 end
 
+-- --- Spoken live word highlight ----------------------------------------------
+-- Follows Spoken's public caption API (Spoken:GetCaption) and highlights the
+-- word currently being read aloud inside the quest panel. Uses Spoken's own
+-- speaking/activeWord state rather than caption.highlight so players can hide
+-- Spoken's duplicate caption bar and still follow along here.
+do
+  local SPOKEN_LOOKAHEAD = 6
+  local SPOKEN_MIN_SHARE = 0.6
+  local SPOKEN_PUNCT_MARKS = { "„", "“", "”", "‚", "‘", "’", "«", "»", "…", "–", "—" }
+  local SPOKEN_TEXT_DARK = { 1.00, 0.82, 0.00 }
+  local SPOKEN_GLOW_DARK = { 1.00, 0.82, 0.00, 0.22 }
+  -- Deep crimson over a warm gold wash clears 4.5:1 on the darkest parchment
+  -- shade (#ca9761) where bright gold text would disappear.
+  local SPOKEN_TEXT_LIGHT = { 0.44, 0.05, 0.03 }
+  local SPOKEN_GLOW_LIGHT = { 1.00, 0.80, 0.12, 0.34 }
+
+  spokenWordKey = function(text)
+    if type(text) ~= "string" or text == "" then return "" end
+    local cleaned = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    local key = Addon.wordKey(cleaned)
+    if key == "" then return "" end
+    key = key:gsub("[%p]+", "")
+    for _, mark in ipairs(SPOKEN_PUNCT_MARKS) do
+      key = key:gsub(mark, "")
+    end
+    return key
+  end
+
+  local function spokenCaptionProvider()
+    local Spoken = rawget(_G, "Spoken")
+    if type(Spoken) ~= "table"
+        or type(Spoken.IsCompatible) ~= "function"
+        or type(Spoken.GetCaption) ~= "function" then
+      return nil
+    end
+    local ok, compatible = pcall(Spoken.IsCompatible, Spoken, 1)
+    if not ok or not compatible then return nil end
+    return Spoken
+  end
+
+  function Addon.SpokenCaptionsAvailable()
+    return spokenCaptionProvider() ~= nil
+  end
+
+  function Addon.GetSpokenWordHighlight()
+    local v = WordHunterWoWDB and WordHunterWoWDB.settings and WordHunterWoWDB.settings.spokenWordHighlight
+    if v == nil then return true end
+    return v and true or false
+  end
+
+  function Addon.SetSpokenWordHighlight(value)
+    if type(WordHunterWoWDB) ~= "table" then WordHunterWoWDB = {} end
+    if type(WordHunterWoWDB.settings) ~= "table" then WordHunterWoWDB.settings = {} end
+    WordHunterWoWDB.settings.spokenWordHighlight = not not value
+    if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
+    if Addon.RefreshSettingsWindow then Addon.RefreshSettingsWindow() end
+  end
+
+  function Addon.SpokenHighlightColors(frame)
+    if Addon.UsesLightSurface and Addon.UsesLightSurface(frame) then
+      return SPOKEN_TEXT_LIGHT, SPOKEN_GLOW_LIGHT
+    end
+    return SPOKEN_TEXT_DARK, SPOKEN_GLOW_DARK
+  end
+
+  local function widgetTop(widget, kind)
+    local y = kind == "english" and widget.topY or widget.gridY
+    if type(y) ~= "number" then return nil end
+    return -y
+  end
+
+  local function isWidgetInView(scroll, widget, kind)
+    if not (scroll and scroll:IsShown() and widget) then return false end
+    local top = widgetTop(widget, kind)
+    if not top then return false end
+    local view = scroll:GetHeight() or 0
+    if view <= 0 then return true end
+    local current = scroll:GetVerticalScroll() or 0
+    local h = widget:GetHeight() or BASE_TOKEN_H
+    return top >= current - 2 and top + h <= current + view + 2
+  end
+
+  local function scrollWidgetIntoView(scroll, content, widget, kind)
+    if not (scroll and content and scroll:IsShown() and widget) then return end
+    local top = widgetTop(widget, kind)
+    if not top then return end
+    local view = scroll:GetHeight() or 0
+    local contentH = content:GetHeight() or 0
+    local maxScroll = math.max(0, contentH - view)
+    if maxScroll <= 0 or view <= 0 then return end
+    local current = scroll:GetVerticalScroll() or 0
+    local h = widget:GetHeight() or BASE_TOKEN_H
+    if top < current or top + h > current + view then
+      scroll:SetVerticalScroll(math.max(0, math.min(maxScroll, top - 8)))
+    end
+  end
+
+  local function restoreActiveWidgets(silent)
+    local widgets = spokenSync.activeWidgets
+    local kind = spokenSync.activeKind
+    spokenSync.activeWidgets = nil
+    spokenSync.activeKind = nil
+    spokenSync.activeKey = nil
+    if not widgets then return end
+    for _, w in ipairs(widgets) do
+      if w.spokenGlow then w.spokenGlow:Hide() end
+      if not silent then
+        if kind == "word" then
+          Addon.StyleWordButton(w, w.whwStatus, w.whwMarking, w.whwUnderlineHeight, w.whwBaseInk)
+        elseif kind == "english" then
+          if w.whwEnR then
+            w.text:SetTextColor(w.whwEnR, w.whwEnG, w.whwEnB)
+          elseif panel then
+            w.text:SetTextColor(unpack(Addon.ReaderInk(panel)))
+          end
+        end
+      end
+    end
+  end
+
+  clearSpokenHighlight = function(silent)
+    restoreActiveWidgets(silent)
+    if not silent and spokenSync.englishSentence ~= nil then
+      spokenSync.englishSentence = nil
+      if not hoveredWordButton and not selectedHighlight then
+        Addon.HighlightEnglishForWord(nil, nil, nil, true)
+      end
+    end
+  end
+
+  local function applySpokenHighlight(kind, widgets)
+    local textCol, glowCol = Addon.SpokenHighlightColors(panel)
+    local layer = kind == "english" and "BORDER" or "BACKGROUND"
+    for _, w in ipairs(widgets) do
+      if not w.spokenGlow then
+        w.spokenGlow = w:CreateTexture(nil, layer)
+        w.spokenGlow:SetAllPoints()
+      end
+      w.spokenGlow:SetColorTexture(glowCol[1], glowCol[2], glowCol[3], glowCol[4])
+      w.spokenGlow:Show()
+      w.text:SetTextColor(textCol[1], textCol[2], textCol[3])
+    end
+  end
+
+  local function alignFrom(capKeys, capCount, tokKeys, tokCount, firstStart, firstEnd)
+    local map, found, counted, nextToken = {}, 0, 0, firstStart
+    local i = 1
+    while i <= capCount do
+      local key = capKeys[i]
+      if key ~= "" then
+        counted = counted + 1
+        local last = math.min(tokCount,
+          found == 0 and (firstEnd + SPOKEN_LOOKAHEAD) or (nextToken + SPOKEN_LOOKAHEAD))
+        local matched = false
+        for t = nextToken, last do
+          if tokKeys[t] == key then
+            map[i] = { t }
+            found = found + 1
+            nextToken = t + 1
+            matched = true
+            break
+          end
+        end
+        -- One Spoken token split across an ellipsis into two panel tokens.
+        if not matched then
+          for t = nextToken, last do
+            local tk = tokKeys[t]
+            if tk ~= "" and #tk < #key and key:sub(1, #tk) == tk then
+              for t2 = t + 1, math.min(tokCount, t + 2) do
+                if tokKeys[t2] ~= "" then
+                  if tk .. tokKeys[t2] == key then
+                    map[i] = { t, t2 }
+                    found = found + 1
+                    nextToken = t2 + 1
+                    matched = true
+                  end
+                  break
+                end
+              end
+              if matched then break end
+            end
+          end
+        end
+        -- Two Spoken tokens joined into one panel token (e.g. "z." + "B." vs "z.B.").
+        if not matched and i < capCount then
+          local i2
+          for j = i + 1, math.min(capCount, i + 2) do
+            if capKeys[j] ~= "" then i2 = j break end
+          end
+          if i2 then
+            local pairKey = key .. capKeys[i2]
+            for t = nextToken, last do
+              if tokKeys[t] == pairKey then
+                map[i] = { t }
+                map[i2] = { t }
+                found = found + 2
+                counted = counted + 1
+                nextToken = t + 1
+                i = i2
+                break
+              end
+            end
+          end
+        end
+      end
+      i = i + 1
+    end
+    return map, found, counted
+  end
+
+  function Addon.AlignSpokenWords(captionWords, targets, targetCount, paraStarts)
+    if type(captionWords) ~= "table" or type(targets) ~= "table" then return nil end
+    local capCount = #captionWords
+    local tokCount = targetCount or #targets
+    if capCount == 0 or tokCount == 0 then return nil end
+
+    local capKeys = {}
+    for i = 1, capCount do
+      local entry = captionWords[i]
+      capKeys[i] = spokenWordKey(type(entry) == "table" and entry.text or entry)
+    end
+    local tokKeys = {}
+    for t = 1, tokCount do
+      local target = targets[t]
+      if type(target) == "table" then
+        if target.spokenKey ~= nil then
+          tokKeys[t] = target.spokenKey
+        else
+          local raw = (target.word and target.word ~= "" and target.word)
+            or (target.text and target.text.GetText and target.text:GetText())
+            or ""
+          tokKeys[t] = spokenWordKey(raw)
+        end
+      else
+        tokKeys[t] = spokenWordKey(target)
+      end
+    end
+
+    local starts = (type(paraStarts) == "table" and #paraStarts > 0) and paraStarts or { 1 }
+    local bestMap, bestFound, bestCounted = nil, 0, 0
+    for s = 1, #starts do
+      local firstStart = starts[s]
+      local firstEnd = (starts[s + 1] and (starts[s + 1] - 1)) or tokCount
+      if firstStart >= 1 and firstStart <= tokCount then
+        local map, found, counted = alignFrom(capKeys, capCount, tokKeys, tokCount, firstStart, firstEnd)
+        if found > bestFound then
+          bestMap, bestFound, bestCounted = map, found, counted
+        end
+      end
+    end
+    if not bestMap or bestCounted == 0
+        or bestFound < math.min(3, bestCounted)
+        or bestFound < bestCounted * SPOKEN_MIN_SHARE then
+      return nil
+    end
+    local firstMapped, lastMapped
+    for idx in pairs(bestMap) do
+      if not firstMapped or idx < firstMapped then firstMapped = idx end
+      if not lastMapped or idx > lastMapped then lastMapped = idx end
+    end
+    return bestMap, firstMapped, lastMapped
+  end
+
+  local function resolveActiveTargets(map, firstMapped, lastMapped, activeWord, targets)
+    if not map or not firstMapped or not lastMapped then return nil end
+    if type(activeWord) ~= "number" or activeWord < firstMapped or activeWord > lastMapped then
+      return nil
+    end
+    if map[activeWord] then return map[activeWord] end
+    local prevIdx = activeWord - 1
+    while prevIdx >= firstMapped and not map[prevIdx] do prevIdx = prevIdx - 1 end
+    local nextIdx = activeWord + 1
+    while nextIdx <= lastMapped and not map[nextIdx] do nextIdx = nextIdx + 1 end
+    -- Interpolate a 1-for-1 substitution (such as player name / class / race)
+    -- sandwiched cleanly between two matched words.
+    if prevIdx == activeWord - 1 and nextIdx == activeWord + 1 then
+      local prevList, nextList = map[prevIdx], map[nextIdx]
+      local prevEnd = prevList[#prevList]
+      local nextStart = nextList[1]
+      local mid = nextStart - prevEnd == 2 and targets[prevEnd + 1] or nil
+      if mid and mid.spokenKey ~= "" then
+        return { prevEnd + 1 }
+      end
+    end
+    if prevIdx >= firstMapped then return map[prevIdx] end
+    return nil
+  end
+
+  local function bindSpokenCallbacks(Spoken)
+    if spokenSync.callbacksBound == Spoken then return end
+    if type(Spoken.RegisterCallback) ~= "function" then return end
+    spokenSync.callbacksBound = Spoken
+    local function onSpokenEvent()
+      if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+      if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
+    end
+    for _, event in ipairs({ "CLIP_STARTED", "CLIP_STOPPED", "QUEUE_EMPTY", "AUDIO_CHANGED" }) do
+      pcall(Spoken.RegisterCallback, Spoken, event, onSpokenEvent)
+    end
+  end
+
+  function Addon.RefreshSpokenWordHighlight(force)
+    if not panel or not panel:IsShown() then
+      clearSpokenHighlight()
+      return
+    end
+    local Spoken = spokenCaptionProvider()
+    if not Spoken then
+      if spokenSync.lastClip ~= nil or spokenSync.lastSpeaking then
+        spokenSync.lastClip, spokenSync.lastSpeaking = nil, false
+        if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+      end
+      clearSpokenHighlight()
+      return
+    end
+    bindSpokenCallbacks(Spoken)
+
+    local ok, caption = pcall(Spoken.GetCaption, Spoken)
+    if not ok or type(caption) ~= "table" then caption = nil end
+
+    local clip = caption and caption.clip or nil
+    local speaking = caption ~= nil and caption.speaking == true
+    if clip ~= spokenSync.lastClip or speaking ~= spokenSync.lastSpeaking then
+      spokenSync.lastClip = clip
+      spokenSync.lastSpeaking = speaking
+      if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+    end
+
+    if not Addon.GetSpokenWordHighlight() or not speaking or not clip
+        or type(caption.words) ~= "table" or not caption.activeWord then
+      clearSpokenHighlight()
+      return
+    end
+
+    local words = caption.words
+    local serial = panel.layoutSerial
+    local clipChanged = (spokenSync.clip ~= clip or spokenSync.words ~= words)
+    if clipChanged or spokenSync.layoutSerial ~= serial then
+      if clipChanged then
+        spokenSync.scrollFollow = true
+      end
+      spokenSync.clip = clip
+      spokenSync.words = words
+      spokenSync.layoutSerial = serial
+      spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped = nil, nil, nil
+      spokenSync.targetKind = nil
+
+      local map, firstMapped, lastMapped = Addon.AlignSpokenWords(
+        words, wordButtons, panel.wordCount or 0, panel.wordParaStarts)
+      if map then
+        spokenSync.targetKind = "word"
+        spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped = map, firstMapped, lastMapped
+      elseif panel.enScroll and panel.enScroll:IsShown() and (panel.enBitCount or 0) > 0 then
+        map, firstMapped, lastMapped = Addon.AlignSpokenWords(
+          words, enBits, panel.enBitCount, panel.enParaStarts)
+        if map then
+          spokenSync.targetKind = "english"
+          spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped = map, firstMapped, lastMapped
+        end
+      end
+    end
+
+    if not spokenSync.map or not spokenSync.targetKind then
+      clearSpokenHighlight()
+      return
+    end
+
+    local targetPool = spokenSync.targetKind == "english" and enBits or wordButtons
+    local indices = resolveActiveTargets(
+      spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped, caption.activeWord, targetPool)
+    if not indices or #indices == 0 then
+      clearSpokenHighlight()
+      return
+    end
+
+    local key = spokenSync.targetKind .. ":" .. table.concat(indices, ",")
+    if not force and not clipChanged and spokenSync.activeKey == key then
+      return
+    end
+
+    local scroll = spokenSync.targetKind == "english" and panel.enScroll or panel.scroll
+    local content = spokenSync.targetKind == "english" and panel.enContent or panel.content
+    local prevFirst = spokenSync.activeWidgets and spokenSync.activeWidgets[1]
+    if not clipChanged and prevFirst and spokenSync.activeKind == spokenSync.targetKind then
+      spokenSync.scrollFollow = isWidgetInView(scroll, prevFirst, spokenSync.activeKind)
+    end
+
+    restoreActiveWidgets()
+
+    local widgets = {}
+    for _, idx in ipairs(indices) do
+      local w = targetPool[idx]
+      if w and w:IsShown() then widgets[#widgets + 1] = w end
+    end
+    if #widgets == 0 then
+      clearSpokenHighlight()
+      return
+    end
+
+    spokenSync.activeKey = key
+    spokenSync.activeKind = spokenSync.targetKind
+    spokenSync.activeWidgets = widgets
+    applySpokenHighlight(spokenSync.targetKind, widgets)
+
+    local first = widgets[1]
+    if isWidgetInView(scroll, first, spokenSync.targetKind) then
+      spokenSync.scrollFollow = true
+    elseif spokenSync.scrollFollow then
+      scrollWidgetIntoView(scroll, content, first, spokenSync.targetKind)
+    end
+
+    if spokenSync.targetKind == "word" and first.sentenceIndex then
+      if not hoveredWordButton and not selectedHighlight and panel.enCanHighlight then
+        if spokenSync.englishSentence ~= first.sentenceIndex or force then
+          spokenSync.englishSentence = first.sentenceIndex
+          Addon.HighlightEnglishForWord(nil, first.sentenceIndex, nil, true)
+        end
+      else
+        spokenSync.englishSentence = first.sentenceIndex
+      end
+    elseif spokenSync.englishSentence ~= nil then
+      spokenSync.englishSentence = nil
+      if not hoveredWordButton and not selectedHighlight then
+        Addon.HighlightEnglishForWord(nil, nil, nil, true)
+      end
+    end
+  end
+end
+
 local function refreshPanel(preserveWord)
   -- Shadowed for this render, so every measurement below is already in the
   -- player's chosen size.
@@ -588,9 +1039,15 @@ local function refreshPanel(preserveWord)
   if newQuest then
     lastHighlightWord, lastHighlightIndex, lastHighlightOccurrence = nil, nil, nil
     lastHighlightSentenceOnly, selectedHighlight = nil, nil
+    hoveredWordButton = nil
+    spokenSync.englishSentence = nil
   end
+  clearSpokenHighlight(true)
   panel.title:SetText(lastQuest.title or "Quest")
-  for _, button in ipairs(wordButtons) do button:Hide() end
+  for _, button in ipairs(wordButtons) do
+    if button.spokenGlow then button.spokenGlow:Hide() end
+    button:Hide()
+  end
 
   local integrated = Addon.GetIntegratedLayout and Addon.GetIntegratedLayout() and panel.enScroll and panel.enScroll:IsShown()
   local contentWidth = fitToPane(panel.scroll,
@@ -624,10 +1081,49 @@ local function refreshPanel(preserveWord)
     -- absence rather than being English, so it is drawn in the muted colour and
     -- is kept out of enPlain, which is what a hover matches its sentences
     -- against.
-    local enBlocks = { { text = lastQuest.referenceKind and lastQuest.referenceKind ~= "quest"
-      and "English text is not available for this record." or "English text is not available for this quest.",
-      caveat = true } }
+    local missingText = "English text is not available for this quest."
+    if lastQuest.passage == "gossip" then
+      missingText = "English text is not available for this gossip."
+    elseif lastQuest.passage == "book" then
+      missingText = "English text is not available for this book."
+    elseif lastQuest.referenceKind and lastQuest.referenceKind ~= "quest" then
+      missingText = "English text is not available for this record."
+    end
+    local enBlocks = { { text = missingText, caveat = true } }
     panel.enCanHighlight = entry ~= nil
+    if not entry and lastQuest.passage == "gossip" and lastQuest.gossipKey
+        and type(WordHunterWoW_GossipEN) == "table" then
+      local g = WordHunterWoW_GossipEN[lastQuest.gossipKey]
+      if g then
+        if type(lastQuest.gossipKey) == "number" and type(WordHunterWoW_ENNames_NPC) == "table"
+            and WordHunterWoW_ENNames_NPC[lastQuest.gossipKey] then
+          enTitle = WordHunterWoW_ENNames_NPC[lastQuest.gossipKey]
+        end
+        if type(g) == "string" and g ~= "" then
+          enBlocks = { { text = g } }
+          panel.enCanHighlight = true
+        elseif type(g) == "table" then
+          local parts = {}
+          for _, line in ipairs(g) do
+            if type(line) == "string" and line ~= "" then
+              parts[#parts + 1] = { text = line }
+            end
+          end
+          if #parts > 0 then
+            enBlocks = parts
+            if #parts == 1 then
+              panel.enCanHighlight = true
+            else
+              enBlocks[#enBlocks + 1] = {
+                text = "[This NPC has multiple greeting lines; showing all recorded English variants.]",
+                caveat = true,
+              }
+              panel.enCanHighlight = false
+            end
+          end
+        end
+      end
+    end
     if entry then
       enTitle = entry.title or LABELS.englishHeader
       enBlocks = {}
@@ -691,11 +1187,15 @@ local function refreshPanel(preserveWord)
       end
     end
     panel.enPlain = table.concat(enPlainParts, "\n\n")
-    for _, bit in ipairs(enBits) do bit:Hide() end
+    for _, bit in ipairs(enBits) do
+      if bit.spokenGlow then bit.spokenGlow:Hide() end
+      bit:Hide()
+    end
     -- The English column follows the English panel's own size.
     local enScale = Addon.GetEnPanelTextScale and Addon.GetEnPanelTextScale() or 1
     local TOKEN_H, TOKEN_STEP = tokenMetrics(enScale)
     local ex, ey, eused = 0, 0, 0
+    local enParaStarts = {}
     local sentenceOffset = 0
     for index, block in ipairs(enBlocks) do
       local color = rawget(panel, "whwNativeStyle") and Addon.ReaderInk(panel) or (block.caveat and COLORS.caveat or COLORS.text)
@@ -720,6 +1220,9 @@ local function refreshPanel(preserveWord)
         -- A blank line is a paragraph break, and it is the only thing that
         -- separates a quest's story from what it is asking for.
         if #tokens == 0 then ey = ey - TOKEN_STEP * 0.6 end
+        if #tokens > 0 and not block.caveat then
+          enParaStarts[#enParaStarts + 1] = eused + 1
+        end
         for _, token in ipairs(tokens) do
           eused = eused + 1
           tokenNum = tokenNum + 1
@@ -736,10 +1239,13 @@ local function refreshPanel(preserveWord)
           tokenFont(bit.text, enScale, panel)
           -- Set on every render: these frames are pooled, so a token the caveat
           -- turned red on an earlier quest would stay red.
+          bit.whwEnR, bit.whwEnG, bit.whwEnB = color[1], color[2], color[3]
           bit.text:SetTextColor(color[1], color[2], color[3])
           bit.text:SetText(token)
           bit.caveat = not not block.caveat
+          bit.spokenKey = (not block.caveat) and spokenWordKey(token) or ""
           if bit.glow then bit.glow:Hide() end
+          if bit.spokenGlow then bit.spokenGlow:Hide() end
           bit.sentenceIndex = sentenceOfToken[tokenNum]
           local si = bit.sentenceIndex
           if si then
@@ -771,6 +1277,7 @@ local function refreshPanel(preserveWord)
     -- players raise for reading.
     panel.enContent:SetHeight(math.max(28, -ey + TOKEN_H + 10))
     panel.enScroll:UpdateScrollChildRect()
+    panel.enBits, panel.enBitCount, panel.enParaStarts = enBits, eused, enParaStarts
     Addon.HighlightEnglishForWord(lastHighlightWord, lastHighlightIndex, lastHighlightOccurrence, lastHighlightSentenceOnly)
   end
   -- A strip down the left of the text that words may not use.
@@ -802,12 +1309,16 @@ local function refreshPanel(preserveWord)
   local marking = Addon.GetWordMarking and Addon.GetWordMarking() or "both"
   local underlineHeight = Addon.UnderlineThickness
     and Addon.UnderlineThickness(Addon.GetTextScale and Addon.GetTextScale() or 1) or 2
+  local wordParaStarts = {}
   for _, tokens in ipairs(Addon.TextLines(lastQuest.text)) do
     if x > gutter then
       x = gutter
       y = y - TOKEN_STEP
     end
     if #tokens == 0 then y = y - TOKEN_STEP * 0.6 end
+    if #tokens > 0 then
+      wordParaStarts[#wordParaStarts + 1] = used + 1
+    end
     for _, token in ipairs(tokens) do
       used = used + 1
       deTokenNum = deTokenNum + 1
@@ -856,8 +1367,14 @@ local function refreshPanel(preserveWord)
         local status = entry and Addon.EffectiveStatus(entry) or "new"
         if progress[status] ~= nil then progress[status] = progress[status] + 1 end
       end
-      Addon.StyleWordButton(button, entry and (entry.status or "new") or nil, marking, underlineHeight,
-        rawget(panel, 'whwNativeStyle') and Addon.ReaderInk(panel) or nil)
+      local buttonStatus = entry and (entry.status or "new") or nil
+      local baseInk = rawget(panel, 'whwNativeStyle') and Addon.ReaderInk(panel) or nil
+      Addon.StyleWordButton(button, buttonStatus, marking, underlineHeight, baseInk)
+      button.whwStatus = buttonStatus
+      button.whwMarking = marking
+      button.whwUnderlineHeight = underlineHeight
+      button.whwBaseInk = baseInk
+      if button.spokenGlow then button.spokenGlow:Hide() end
       if not readOnly and not entry then
         -- Nothing knows this word: no dictionary entry and the player has not
         -- saved it. That is the 5% a new patch brings, and the only vocabulary
@@ -868,19 +1385,27 @@ local function refreshPanel(preserveWord)
       end
       button.word = word
       button.key = key
+      button.spokenKey = spokenWordKey(word ~= "" and word or token)
       button.wordLocale = wordLocale
       button.sentenceIndex = deSentenceOfToken[deTokenNum]
       local occKey = tostring(button.sentenceIndex or 0) .. "\0" .. key
       wordOccurrenceInSentence[occKey] = (wordOccurrenceInSentence[occKey] or 0) + 1
       button.wordOccurrence = wordOccurrenceInSentence[occKey]
       button:SetScript("OnEnter", function(self)
+        hoveredWordButton = self
         if not readOnly and self.word and self.word ~= "" then
           Addon.HighlightEnglishForWord(self.word, self.sentenceIndex, self.wordOccurrence, recallGated(self))
         end
       end)
-      button:SetScript("OnLeave", function()
-        local selected = selectedHighlight or {}
-        Addon.HighlightEnglishForWord(selected[1], selected[2], selected[3], true)
+      button:SetScript("OnLeave", function(self)
+        if hoveredWordButton == self then hoveredWordButton = nil end
+        if selectedHighlight then
+          Addon.HighlightEnglishForWord(selectedHighlight[1], selectedHighlight[2], selectedHighlight[3], true)
+        elseif spokenSync.englishSentence ~= nil then
+          Addon.HighlightEnglishForWord(nil, spokenSync.englishSentence, nil, true)
+        else
+          Addon.HighlightEnglishForWord(nil, nil, nil, true)
+        end
       end)
       button:SetScript("OnClick", function(self)
         if readOnly then return end
@@ -940,7 +1465,7 @@ local function refreshPanel(preserveWord)
   -- the controller (Gamepad.lua), which walks them. The serial says which
   -- layout they belong to: the pool is reused, so an index remembered across a
   -- re-flow would name whatever word landed there.
-  panel.wordButtons, panel.wordCount = wordButtons, used
+  panel.wordButtons, panel.wordCount, panel.wordParaStarts = wordButtons, used, wordParaStarts
   local previousSerial = panel.layoutSerial
   panel.layoutSerial = (type(previousSerial) == "number" and previousSerial or 0) + 1
   -- Saving recolors the same tokens; retain the exact occurrence, including repeated words.
@@ -967,6 +1492,9 @@ local function refreshPanel(preserveWord)
   -- refresh that actually matters.
   if Addon.OnQuestPanelRendered then
     Addon.OnQuestPanelRendered(lastQuest, panel)
+  end
+  if Addon.RefreshSpokenWordHighlight then
+    Addon.RefreshSpokenWordHighlight(true)
   end
 end
 Addon.refreshPanel = refreshPanel
@@ -1348,14 +1876,37 @@ function Addon.readBook(requested)
   refreshPanel()
 end
 
+local function gossipKeyFromUnit()
+  if type(UnitGUID) ~= "function" then return nil end
+  local ok, guid = pcall(UnitGUID, "npc")
+  if not ok or type(guid) ~= "string" or (Addon.IsSecretValue and Addon.IsSecretValue(guid)) then
+    ok, guid = pcall(UnitGUID, "questnpc")
+  end
+  if not ok or type(guid) ~= "string" or (Addon.IsSecretValue and Addon.IsSecretValue(guid)) then
+    return nil
+  end
+  local kind, id = guid:match("^([^-]+)%-[^-]*%-[^-]*%-[^-]*%-[^-]*%-(%d+)%-")
+  if not id then return nil end
+  if kind == "Creature" or kind == "Vehicle" then return tonumber(id) end
+  if kind == "GameObject" then return "object:" .. id end
+  return nil
+end
+
 function Addon.readGossip(requested)
   local text = C_GossipInfo and C_GossipInfo.GetText and C_GossipInfo.GetText()
   if (not text or text == "") and GetGossipText then text = GetGossipText() end
+  if (not text or text == "") and GetGreetingText then text = GetGreetingText() end
   text = Addon.trim(tostring(text or ""))
   if text == "" then return end
   local title = (UnitName and (UnitName("npc") or UnitName("questnpc"))) or "Gossip"
   Addon.lastPassage = "gossip"
-  Addon.lastQuest = { id = 0, title = Addon.trim(title), text = text, passage = "gossip" }
+  Addon.lastQuest = {
+    id = 0,
+    gossipKey = gossipKeyFromUnit(),
+    title = Addon.trim(title),
+    text = text,
+    passage = "gossip",
+  }
   if Addon.ApplyIntegratedLayout then Addon.ApplyIntegratedLayout() end
   if not panel then return end
   if requested or Addon.GetNpcReaderAutoOpen() then panel:Show() end
@@ -1620,7 +2171,8 @@ function Addon.ToggleReaderFromNpc()
   local book = bookWindow("ItemTextFrame") or bookWindow("BookFrame")
   if book and frameVisible(book) then
     Addon.readBook(true)
-  elseif frameVisible(usableFrame(QuestFrame)) then
+  elseif frameVisible(usableFrame(QuestFrame))
+      and not frameVisible(usableFrame(rawget(_G, "QuestFrameGreetingPanel"))) then
     readCurrentQuest(nil, true)
   else
     Addon.readGossip(true)
@@ -1957,10 +2509,24 @@ function Addon.createPanel()
   panel:HookScript("OnShow", function()
     if Addon.ApplyReadingDim then Addon.ApplyReadingDim() end
     Addon.RefreshQuestLogButton()
+    spokenSync.elapsed = 0
+    if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
   end)
   panel:HookScript("OnHide", function()
     if Addon.ApplyReadingDim then Addon.ApplyReadingDim() end
     Addon.RefreshQuestLogButton()
+    hoveredWordButton = nil
+    spokenSync.elapsed = 0
+    clearSpokenHighlight()
+  end)
+  panel:SetScript("OnUpdate", function(_, elapsed)
+    if not rawget(_G, "Spoken") and spokenSync.lastClip == nil and not spokenSync.activeWidgets then
+      return
+    end
+    spokenSync.elapsed = spokenSync.elapsed + (elapsed or 0)
+    if spokenSync.elapsed < 0.05 then return end
+    spokenSync.elapsed = 0
+    Addon.RefreshSpokenWordHighlight()
   end)
   local panelDef = Addon.LAYOUT_DEFAULTS.npc.panel
   panel:SetSize(panelDef.w, panelDef.h)
@@ -2122,6 +2688,7 @@ function Addon.createPanel()
       -- button that still says Play after you pressed it is a button that
       -- looks like it did nothing.
       if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+      if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
       return playing
     end
     if not VoiceOver or not (quest and tonumber(quest.id) and tonumber(quest.id) > 0) then return done(false) end

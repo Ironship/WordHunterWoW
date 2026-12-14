@@ -256,7 +256,9 @@ function Addon.ButtonShortcut(button, action, keyboard, pad, inline)
     hint:SetWordWrap(false)
     hint:SetMaxLines(1)
     button.shortcutHint = hint
-    hint:SetTextColor(0.80, 0.75, 0.64)
+    local enabled = not button.IsEnabled or button:IsEnabled()
+    if enabled then hint:SetTextColor(0.80, 0.75, 0.64) else hint:SetTextColor(0.50, 0.50, 0.50) end
+    if hint.SetAlpha then hint:SetAlpha(enabled and 1 or 0.55) end
   end
   local function text() return Addon.ShortcutHint(action, keyboard, pad) end
   button.shortcutText = text

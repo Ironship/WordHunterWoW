@@ -134,6 +134,7 @@ local function reveal(fromKey)
   showFields(false)
   if Addon.RefreshMeaningEditingLock then Addon.RefreshMeaningEditingLock() end
   Addon.updateResetDictionary()
+  Addon.updateSaveButton()
   updateEditorHistory()
   if fromKey then
     -- The digit that gave the verdict is still being handled. Focus the box
@@ -228,6 +229,8 @@ function Addon.openEditor(word, context, questId, questTitle, opts)
   end
   local gated = false
   if fromPanel and Addon.RecallGated then gated = Addon.RecallGated(key, now, locale) end
+  local persisted = entry ~= nil
+    and not (Addon.CarriesEncounters and Addon.CarriesEncounters(entry) or entry.encounterOnly)
   Addon.selected = {
     locale = locale,
     key = key,
@@ -241,6 +244,7 @@ function Addon.openEditor(word, context, questId, questTitle, opts)
     encounterCount = entry and entry.encounterCount or 0,
     statusChangedAt = entry and (entry.statusChangedAt or entry.updatedAt),
     originalStatus = entry and entry.status or "learning",
+    savedStatus = persisted and entry.status or nil,
     dictionaryEntry = dictionaryEntry,
     recallPending = gated,
     translationText = entry and entry.translation or "",
@@ -292,6 +296,7 @@ function Addon.openEditor(word, context, questId, questTitle, opts)
     showFields(true)
     if Addon.RefreshMeaningEditingLock then Addon.RefreshMeaningEditingLock() end
     Addon.updateResetDictionary()
+    Addon.updateSaveButton()
     updateEditorHistory()
     if editor.cover and editor.cover.soFar then
       local mean, count
@@ -307,6 +312,7 @@ function Addon.openEditor(word, context, questId, questTitle, opts)
     showFields(false)
     if Addon.RefreshMeaningEditingLock then Addon.RefreshMeaningEditingLock() end
     Addon.updateResetDictionary()
+    Addon.updateSaveButton()
     updateEditorHistory()
     if Addon.GetMeaningEditingLocked and Addon.GetMeaningEditingLocked() then
       editor.translation:ClearFocus()
@@ -330,6 +336,7 @@ local function saveSelected()
     reveal()
     return
   end
+  if not Addon.editorHasUnsavedChanges() then return end
   local now = time()
   local selected = Addon.selected
   local key = selected.key
@@ -398,6 +405,7 @@ local function saveSelected()
   selected.translationText = translation
   selected.noteText = note
   selected.originalStatus = selected.status
+  selected.savedStatus = selected.status
   if refreshed then
     selected.firstSeenAt = refreshed.firstSeenAt or selected.firstSeenAt
     selected.lastSeenAt = refreshed.lastSeenAt or selected.lastSeenAt
@@ -407,6 +415,7 @@ local function saveSelected()
   if (editor.translation:GetText() or "") ~= translation then editor.translation:SetText(translation) end
   if (editor.note:GetText() or "") ~= note then editor.note:SetText(note) end
   Addon.updateResetDictionary()
+  Addon.updateSaveButton()
   updateEditorHistory()
   Addon.refreshPanel(true)
   Addon.refreshWordList()
@@ -529,15 +538,25 @@ function Addon.createEditor()
   statusLabel:SetText(LABELS.status)
   editor.statusLabel = statusLabel
   editor.statusButtons = {}
+  local function selectStatus(status)
+    if not Addon.selected or Addon.selected.recallPending then return end
+    Addon.selected.status = status
+    updateStatusButtons()
+    updateEditorHistory()
+    Addon.updateSaveButton()
+  end
   local statuses = { "new", "learning", "known", "ignored" }
   for index, status in ipairs(statuses) do
     local button = Addon.createFlatButton(editor, STATUS_LABELS[status], COLORS[status])
     button:SetHeight(Addon.RoleButtonHeight())
     button.status = status
     button:SetScript("OnClick", function(self)
-      Addon.selected.status = self.status
-      updateStatusButtons()
-      updateEditorHistory()
+      selectStatus(self.status)
+    end)
+    button:SetScript("OnDoubleClick", function(self, mouseButton)
+      if mouseButton and mouseButton ~= "LeftButton" then return end
+      selectStatus(self.status)
+      saveSelected()
     end)
     editor.statusButtons[status] = button
   end
@@ -593,6 +612,7 @@ function Addon.createEditor()
         editor.translation:SetText(dict.translation or "")
         editor.note:SetText(dict.note or "")
         Addon.updateResetDictionary()
+        Addon.updateSaveButton()
       end,
       editor)
   end)
@@ -601,8 +621,12 @@ function Addon.createEditor()
   -- Typing back to what the dictionary says is a way of undoing an edit, so the
   -- button has to follow the boxes rather than only the moment the word opened.
   -- Hooked rather than set: the note's scroll frame has its own handler.
-  editor.translation:HookScript("OnTextChanged", Addon.updateResetDictionary)
-  editor.note:HookScript("OnTextChanged", Addon.updateResetDictionary)
+  local function onEditorTextChanged()
+    Addon.updateResetDictionary()
+    Addon.updateSaveButton()
+  end
+  editor.translation:HookScript("OnTextChanged", onEditorTextChanged)
+  editor.note:HookScript("OnTextChanged", onEditorTextChanged)
 
   -- Under the status buttons, in the space the extra height opens up, so the
   -- meaning and the note keep the positions they have when nothing is being
@@ -748,6 +772,23 @@ function Addon.createEditor()
       box:HookScript("OnEditFocusLost", Addon.RefreshInputHints)
     end
   end
+  Addon.updateSaveButton()
+end
+
+-- Whether what is in the editor differs from the word's saved (or dictionary)
+-- state, or the word has no persisted entry yet.
+function Addon.editorHasUnsavedChanges()
+  local selected = Addon.selected
+  if not selected or not editor or selected.recallPending then return false end
+  if selected.status ~= selected.savedStatus then return true end
+  if Addon.GetMeaningEditingLocked and Addon.GetMeaningEditingLocked() then return false end
+  return Addon.trim(editor.translation:GetText() or "") ~= Addon.trim(selected.translationText or "")
+      or Addon.trim(editor.note:GetText() or "") ~= Addon.trim(selected.noteText or "")
+end
+
+function Addon.updateSaveButton()
+  if not editor or not editor.save then return end
+  editor.save:SetEnabled(Addon.editorHasUnsavedChanges())
 end
 
 -- Whether what is in the boxes is the player's own wording or the dictionary's.
@@ -795,6 +836,7 @@ function Addon.RefreshMeaningEditingLock()
     end
   end
   Addon.updateResetDictionary()
+  Addon.updateSaveButton()
 end
 
 -- Previous and Next go grey at the ends of the quest, and both go grey with no

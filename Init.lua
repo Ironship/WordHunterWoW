@@ -28,6 +28,7 @@ local function registerOptional(frame, name)
 end
 registerOptional(events, "QUEST_QUERY_COMPLETE")
 registerOptional(events, "ITEM_TEXT_READY")
+registerOptional(events, "QUEST_GREETING")
 events:RegisterEvent("GOSSIP_SHOW")
 events:RegisterEvent("GOSSIP_CLOSED")
 
@@ -115,10 +116,10 @@ events:SetScript("OnEvent", function(_, event, a1, a2)
     if Addon.SyncCharacterQuestHistory then Addon.SyncCharacterQuestHistory() end
   elseif event == "PLAYER_LOGOUT" then
     if Addon.SyncCharacterQuestHistory then Addon.SyncCharacterQuestHistory() end
-  elseif event == "GOSSIP_SHOW" then
+  elseif event == "GOSSIP_SHOW" or event == "QUEST_GREETING" then
     Addon.AttachNpcReaderButton()
     Addon.lastPassage = "gossip"
-    if Addon.HarvestGossip then Addon.HarvestGossip() end
+    if event == "GOSSIP_SHOW" and Addon.HarvestGossip then Addon.HarvestGossip() end
     if Addon.readGossip then Addon.readGossip() end
   elseif event == "ITEM_TEXT_READY" then
     -- A journal, a letter, a page in a book: the client has the page and the

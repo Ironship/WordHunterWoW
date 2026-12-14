@@ -470,6 +470,11 @@ function Kit.PaintAction(button)
   local label = rawget(button, "label")
   if not label then return end
   local enabled = button:IsEnabled()
+  local hint = rawget(button, "shortcutHint")
+  if hint then
+    if enabled then hint:SetTextColor(0.80, 0.75, 0.64) else hint:SetTextColor(0.50, 0.50, 0.50) end
+    if hint.SetAlpha then hint:SetAlpha(enabled and 1 or 0.55) end
+  end
   -- The game's red button, drawn by its template: show that art and take ours
   -- away. Only the label's colour is put back by hand, since the game sets it
   -- through font objects that a colour set here would have overridden.
@@ -480,6 +485,9 @@ function Kit.PaintAction(button)
     if rawget(button, "whwPainted") then
       button.whwPainted = nil
       button:SetBackdrop(nil)
+      button.whwLabelTinted = true
+    end
+    if rawget(button, "whwLabelTinted") then
       if enabled then label:SetTextColor(1, 0.82, 0) else label:SetTextColor(0.5, 0.5, 0.5) end
     end
     return
