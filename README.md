@@ -4,6 +4,8 @@ WoW quests are full of the language you actually want to learn — but they fly 
 
 QuestWordHunter keeps the quest on screen as clickable text. See a word you don't know? Click it, add a meaning, mark it **Learning**. Next time it turns up in another quest it is already coloured. After a while you have a real vocabulary list built from the game, not from a textbook.
 
+> **Current release:** 1.22.8 (stable). Version 1.22.9 is in development in this repository — see *What changed in 1.22.9* below.
+
 <img width="2560" height="1440" alt="Quest text with clickable words" src="https://github.com/user-attachments/assets/6f25b0fe-5a62-46ef-b700-5cd7f0e87d78" />
 
 <img width="2560" height="1440" alt="Statistics of learned words" src="https://github.com/user-attachments/assets/75fcae0e-e5f8-4db7-9eb9-fdd002bcec7a" />
@@ -17,11 +19,12 @@ Controller support includes the map and quest-log side tabs: X / Square opens th
 - A meaning, a personal note, and the sentence the word came from
 - Previous / Next in the word editor, on the row with Cancel and Save (also the arrow keys when no box has focus, and LB/RB on a controller), so a quest can be read word by word without the mouse
 - An optional **recall check**: a word you have been learning for a day asks how well you knew it, 1 to 5, before it shows its meaning. Words that keep scoring low are **difficult**, and you can export them for a flashcard app
-- A word list and simple stats — `/whw words`, `/whw stats`
+- A word list and a four-tab statistics window (Overview, Growth, Forecast, Recall) — `/whw words`, `/whw stats`
 - A quiet **Ready for Known** hint after five different quests and two weeks. It never promotes anything by itself
 - Separate lists per language, so German and French don't mix
 - Windows you can move, resize and theme — `/whw settings`
 - A **controller** works too: the D-pad moves between words; the reader and editor show which buttons open, save, close or switch reading mode. Needs the game's own controller support; the full map is under Settings
+- **Bulk resets you can undo** — resetting meanings or statuses first keeps a copy of what it overwrites, and `/whw undo` (or **Settings → Data → Undo last reset**) brings it back
 
 Buttons stay in English. Quest text stays in the language you set in WoW.
 
@@ -91,6 +94,20 @@ their missing descriptions.
 
 Completion history is stored per character. There is no upload. After updating
 the addon, use `/reload` to load the new files.
+
+## What changed in 1.22.9 (in development)
+
+**Spoken quest highlighting.** When Spoken is reading a quest aloud, the word currently being spoken is highlighted in the quest panel. Toggle it under **Settings → Quest panel**.
+
+**NPC greetings open in the Reader.** The panel now handles `QUEST_GREETING` and multiple greeting lines, so talking to an NPC shows its greeting text like any other quest passage.
+
+**The word editor saves faster.** Double-clicking a status button saves immediately, and **Save** is disabled (greyed out, with a dimmed hint) when there are no unsaved changes. The recall rating row no longer overlaps **Copy word** — the editor's default and minimum height is now 450 px.
+
+**The Data tab (replacing Collecting).** **Settings → Data** now groups **Reset words**, **Difficult words** and **Collected text**. The resets and the difficult-words export moved here from the Learning tab (`/whw settings data` opens it; `collecting` still works). Bulk resets keep one copy of what they overwrite: the confirmation says how many words would change right now and how many of those are your own (no dictionary entry), and **Undo last reset** / `/whw undo` restores the copy. **Escape** on a confirmation or a copy box closes that box only; with none open it still closes every window.
+
+**Quest history is not walked at every loading screen.** Your completed-quest history is synced the first time and after a quest log update, instead of on every `PLAYER_ENTERING_WORLD` and logout.
+
+**Polished along the way.** Saving a word keeps its exact position in the current quest, so the next shoulder-button press continues to the following word, including repeats. Quest-list tooltips open to the left of their entry while the WordHunter book tabs or the Spoken map panel are visible, keeping the right-side controls clear. Reader footer shortcuts sit inside Play/Stop, Stats, Words and Copy quest (left-stick click plays/stops audio, right-stick click opens Stats, X opens Words, View/Back opens Copy quest; all rebindable, explicit WordHunter bindings win). Action buttons use Blizzard's red 128RedButton style, and the editor's bottom rows stretch with the window at one height.
 
 ## What changed in 1.22
 
@@ -218,6 +235,25 @@ window where you dragged it, and a window size grows the border and buttons too
 — so showing both as "80–200%" invited a comparison that could never hold. Your
 stored sizes are unchanged; a window you had at 1.2 now says 120%.
 
+## Commands
+
+`/whw` with nothing after it closes whichever window is open — the word list first, then the statistics, then the quest panel — and opens the quest panel when none of them is.
+
+| Command | What it does |
+|---|---|
+| `/whw words` · `/whw stats` · `/whw quests` | Open the word list, the statistics window or the quest library |
+| `/whw settings [tab]` | Open Settings, optionally straight to a tab (e.g. `appearance`, `panel`, `learning`, `data`, `controller`) |
+| `/whw lang [locale]` | Show or set the target language (`enUS`, `deDE`, `frFR`, `esES`/`esMX`, `itIT`, `ptBR`); a unique prefix works |
+| `/whw read` | Toggle reading mode |
+| `/whw bg <style>` | Set the background style (`native`, `tooltip`, `dialog`, `solid`, `midnight`) |
+| `/whw opacity <0-100>` | Show or set frame opacity |
+| `/whw recall on\|off` · `/whw difficult [export]` | Turn the recall check on/off; count difficult words or export them |
+| `/whw harvest on\|off\|export\|clear` | Control collected quest/NPC text (see *Helping fill the gaps*) |
+| `/whw undo` | Undo the last bulk reset of meanings or statuses |
+| `/whw reset` | Put every window back in its starting position |
+| `/whw diag` | Print diagnostics (settings window state and more) for bug reports |
+| `/whw reload` · `/whw export` | Rebuild the Word Hunter import file in SavedVariables (also done at logout) |
+
 ## Install
 
 Unzip into `_retail_\Interface\AddOns\`, `_classic_era_\Interface\AddOns\` or
@@ -237,9 +273,9 @@ You don't have to define every word yourself. A dictionary pack fills them in fo
 
 | | |
 |---|---|
-| [German](https://github.com/Ironship/WordHunterWoW-Dictionary-DE) | 104,274 words, every one checked by hand |
-| [French](https://github.com/Ironship/WordHunterWoW-Dictionary-FR) | 70,326 words, machine-translated and then read through and corrected by hand (proper names excepted) |
-| [Spanish](https://github.com/Ironship/WordHunterWoW-Dictionary-ES) · [Italian](https://github.com/Ironship/WordHunterWoW-Dictionary-IT) · [Portuguese](https://github.com/Ironship/WordHunterWoW-Dictionary-PTBR) | machine-translated, not hand-checked |
+| [German](https://github.com/Ironship/WordHunterWoW-Dictionary-DE) | 122,058 entries — a 73,863-word hand-checked core read against its quest sentences, plus additions from the expanded public corpus (filtered machine glosses; not every entry individually reviewed) |
+| [French](https://github.com/Ironship/WordHunterWoW-Dictionary-FR) | 73,447 words, machine-translated and then read through and corrected by hand (proper names excepted) |
+| [Spanish](https://github.com/Ironship/WordHunterWoW-Dictionary-ES) · [Italian](https://github.com/Ironship/WordHunterWoW-Dictionary-IT) · [Portuguese](https://github.com/Ironship/WordHunterWoW-Dictionary-PTBR) | Spanish 77,845 words (EU) / 76,911 (LatAm) · Italian 80,143 · Portuguese 63,990 — machine-translated, not hand-checked |
 
 The French, Spanish, Italian and Portuguese packs load on demand: QuestWordHunter reads the one for the language you are learning at login, or when you pick it in the settings, so the others cost no memory (each is 24 to 54 MiB once loaded). A pack needs QuestWordHunter 1.22.6 or newer for that — an older one never loads it. The German dictionary also hosts the voice engine and loads with the game.
 
@@ -268,7 +304,7 @@ The recall check has the same shape:
 /whw difficult export   open them in a box you can copy into a flashcard app
 ```
 
-Supported languages: English, German, French, Spanish, Italian, Portuguese (Brazil). Retail 12.1, Classic Era 1.15.9 and WoW Forever.
+Supported languages: English, German, French, Spanish, Italian, Portuguese (Brazil). Retail 12.1.x, Classic Era 1.15.9 (interface 11509) and WoW Forever / Camelot (interface 16001) — one download per client flavour carries the matching `.toc`.
 
 Everything stays on your machine. No uploads.
 
@@ -276,12 +312,3 @@ The settings window's layout is adapted from [DoesItDie](https://github.com/Iron
 
 MIT licence, see [LICENSE](LICENSE). Issues: [github.com/Ironship/WordHunterWoW](https://github.com/Ironship/WordHunterWoW)
 
-Saving a word keeps its exact position in the current quest: the next shoulder-button press continues to the following word, including repeated words. The editor shows shortcuts inside Save, Cancel, Previous and Next.
-
-Quest-list tooltips open to the left of their quest entry while the WordHunter book tabs or Spoken map panel are visible, keeping the right-side controls clear. Native quest text and controller actions are preserved.
-
-Reader footer shortcuts appear inside Play/Stop, Stats, Words and Copy quest. Defaults while the reader has controller input: left-stick click plays/stops Spoken quest audio, right-stick click opens Stats, X opens Words, and View/Back opens Copy quest. All four actions can be assigned in Key Bindings; explicit WordHunter bindings take priority. The footer grows and wraps to fit the shortcut labels at the selected text size.
-
-Action buttons use Blizzard's red 128RedButton style. Save, Cancel, Previous and Next stand at one height with their captions and shortcuts centred, and the status and footer rows stretch with the editor. Text fields share one flat style, both reader headings use the same typeface, and the scroll-bar arrows no longer reappear on columns that overflow. Words uses pages sized to the visible area: resizing and changing pages reuse the result keys, only the current page resolves word entries, and closing the list releases its results.
-
-Quest history refreshes on demand after quest-log notifications, and side-tab layer scans are throttled while their host is unchanged. Dictionary library data loads only when needed; opening the full quest catalog loads its ranges over several frames. Retail and Forever share these paths.
