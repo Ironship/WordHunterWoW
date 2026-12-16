@@ -1085,14 +1085,29 @@ function Addon.EnsureDictionary(locale)
   if not name or Addon.dictionaryRequested[name] then return false end
   Addon.dictionaryRequested[name] = true
   local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
-  if type(load) ~= "function" then return false end
-  -- Registering a dictionary refreshes the word list and the reader, which is
-  -- right for a pack arriving on its own and wrong in the middle of the refresh
-  -- that asked for it.
-  Addon.dictionaryLoading = true
-  local ok = pcall(load, name)
-  Addon.dictionaryLoading = nil
-  return ok and Addon.DictionaryProviders[locale] ~= nil
+  if type(load) ~= "function" then
+    Addon.dictionaryRequested[name] = nil
+    return false
+  end
+  -- LoadAddOn from inside a tooltip/quest handler runs in a tainted stack
+  -- on current clients and trips the dangerous-scripts consent, whose
+  -- accept then fails with ADDON_ACTION_FORBIDDEN blamed on the pack.
+  -- Queue the load on a timer instead, where it runs clean; this lookup
+  -- simply misses until the pack arrives.
+  local function attempt()
+    if Addon.DictionaryProviders[locale] then return end
+    -- Registering a dictionary refreshes the word list and the reader, which is
+    -- right for a pack arriving on its own and wrong in the middle of the refresh
+    -- that asked for it.
+    Addon.dictionaryLoading = true
+    local ok = pcall(load, name)
+    Addon.dictionaryLoading = nil
+    if not ok or not Addon.DictionaryProviders[locale] then
+      Addon.dictionaryRequested[name] = nil -- a later lookup may retry
+    end
+  end
+  if C_Timer and C_Timer.After then C_Timer.After(0, attempt) else attempt() end
+  return false
 end
 
 function Addon.RegisterDictionaryProvider(locale, providerId, entries)
