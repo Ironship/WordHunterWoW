@@ -469,7 +469,8 @@ function Kit.PaintAction(button)
   local theme = Addon.ChartTheme()
   local label = rawget(button, "label")
   if not label then return end
-  local enabled = button:IsEnabled()
+  local softDisabled = rawget(button, "whwSoftDisabled") and true or false
+  local enabled = button:IsEnabled() and not softDisabled
   local hint = rawget(button, "shortcutHint")
   if hint then
     if enabled then hint:SetTextColor(0.80, 0.75, 0.64) else hint:SetTextColor(0.50, 0.50, 0.50) end
@@ -479,7 +480,10 @@ function Kit.PaintAction(button)
   -- away. Only the label's colour is put back by hand, since the game sets it
   -- through font objects that a colour set here would have overridden.
   local matched = Addon.GetButtonStyle and Addon.GetButtonStyle() == "match"
-  for _, region in ipairs(rawget(button, "whwTemplateArt") or {}) do region:SetAlpha(matched and 0 or 1) end
+  for _, region in ipairs(rawget(button, "whwTemplateArt") or {}) do
+    region:SetAlpha(matched and 0 or (softDisabled and 0.65 or 1))
+    if region.SetDesaturated then region:SetDesaturated(softDisabled) end
+  end
   if not matched then
     if rawget(button, "whwTabArt") then Kit.ShowTabArt(button, nil) end
     if rawget(button, "whwPainted") then
@@ -487,8 +491,11 @@ function Kit.PaintAction(button)
       button:SetBackdrop(nil)
       button.whwLabelTinted = true
     end
+    if softDisabled then button.whwLabelTinted = true end
     if rawget(button, "whwLabelTinted") then
-      if enabled then label:SetTextColor(1, 0.82, 0) else label:SetTextColor(0.5, 0.5, 0.5) end
+      if enabled then label:SetTextColor(1, 0.82, 0)
+      elseif softDisabled then label:SetTextColor(0.55, 0.55, 0.55)
+      else label:SetTextColor(0.5, 0.5, 0.5) end
     end
     return
   end

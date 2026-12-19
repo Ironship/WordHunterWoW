@@ -4,11 +4,23 @@ local PREFIX = "WORDHUNTERWOW_"
 local actions = {
   READER = "Toggle quest reader", QUESTS = "Toggle quest library",
   WORDS = "Toggle word list", STATS = "Toggle statistics",
-  PLAY = "Play / stop Spoken quest audio", COPY = "Copy quest text",
+  PLAY = "Play / stop Spoken quest audio", PLAY_EN = "Play / stop English Spoken audio", COPY = "Copy quest text",
   READING = "Toggle reading mode", SETTINGS = "Open settings",
   PREVIOUS = "Previous word", NEXT = "Next word", SAVE = "Save word", CLOSE = "Close window",
 }
-Addon.ReaderPadKeys = { PLAY = "PADLSTICK", STATS = "PADRSTICK", WORDS = "PAD3", COPY = "PADBACK" }
+Addon.ReaderPadKeys = {
+  PLAY = "PADLSTICK",
+  PLAY_EN = function()
+    if WordHunterWoW_Voice and WordHunterWoW_Voice.Replay
+        and Addon.GetQuestAudioEnabled and Addon.GetQuestAudioEnabled() then
+      return nil
+    end
+    return "PADLTRIGGER"
+  end,
+  STATS = "PADRSTICK",
+  WORDS = "PAD3",
+  COPY = "PADBACK",
+}
 BINDING_HEADER_WORDHUNTERWOW = "WordHunterWoW"
 for action, label in pairs(actions) do _G["BINDING_NAME_" .. PREFIX .. action] = label end
 BINDING_HEADER_WORDHUNTERVOICE = "QuestWordHunter Voice"
@@ -99,9 +111,11 @@ function Addon.RunShortcut(action)
     else Addon.toggleStats() end
   elseif action == "READING" then Addon.ToggleReadingMode()
   elseif action == "SETTINGS" then Addon.OpenSettings()
-  elseif action == "PLAY" or action == "COPY" then
+  elseif action == "PLAY" or action == "PLAY_EN" or action == "COPY" then
     local panel = Addon.panel
-    local key = action == "PLAY" and "questAudioButton" or "copyQuestButton"
+    local key = action == "PLAY" and "questAudioButton"
+      or action == "PLAY_EN" and "enAudioButton"
+      or "copyQuestButton"
     local button = panel and panel[key]
     if panel and panel:IsShown() and button and button:IsShown() then click(button) end
   end

@@ -1074,40 +1074,17 @@ Addon.DICTIONARY_ADDONS = {
   frFR = "WordHunterWoW-Dictionary-FR", itIT = "WordHunterWoW-Dictionary-IT",
   ptBR = "WordHunterWoW-Dictionary-PTBR",
 }
-Addon.dictionaryRequested = Addon.dictionaryRequested or {}
-
--- True when the language has a dictionary registered. Each add-on is asked for
--- once: one that is not installed stays not installed until the game restarts, so
--- asking again on every lookup would be a call per word for nothing.
+-- True when the language has a dictionary registered. The language packs
+-- load with the game -- their manifests carry no LoadOnDemand -- and register
+-- themselves on the way in, so there is nothing to load here. Loading one at
+-- runtime instead, from a tooltip/quest handler or from a timer (whose
+-- callback is still this addon's code making the protected call), trips the
+-- client's dangerous-scripts consent on current clients, and accepting that
+-- consent then fails with ADDON_ACTION_FORBIDDEN blamed on the pack being
+-- loaded. A pack that is not installed or not enabled simply never registers,
+-- and lookups miss it exactly as they did before it was asked for.
 function Addon.EnsureDictionary(locale)
-  if Addon.DictionaryProviders[locale] then return true end
-  local name = Addon.DICTIONARY_ADDONS[locale]
-  if not name or Addon.dictionaryRequested[name] then return false end
-  Addon.dictionaryRequested[name] = true
-  local load = (C_AddOns and C_AddOns.LoadAddOn) or LoadAddOn
-  if type(load) ~= "function" then
-    Addon.dictionaryRequested[name] = nil
-    return false
-  end
-  -- LoadAddOn from inside a tooltip/quest handler runs in a tainted stack
-  -- on current clients and trips the dangerous-scripts consent, whose
-  -- accept then fails with ADDON_ACTION_FORBIDDEN blamed on the pack.
-  -- Queue the load on a timer instead, where it runs clean; this lookup
-  -- simply misses until the pack arrives.
-  local function attempt()
-    if Addon.DictionaryProviders[locale] then return end
-    -- Registering a dictionary refreshes the word list and the reader, which is
-    -- right for a pack arriving on its own and wrong in the middle of the refresh
-    -- that asked for it.
-    Addon.dictionaryLoading = true
-    local ok = pcall(load, name)
-    Addon.dictionaryLoading = nil
-    if not ok or not Addon.DictionaryProviders[locale] then
-      Addon.dictionaryRequested[name] = nil -- a later lookup may retry
-    end
-  end
-  if C_Timer and C_Timer.After then C_Timer.After(0, attempt) else attempt() end
-  return false
+  return Addon.DictionaryProviders[locale] ~= nil
 end
 
 function Addon.RegisterDictionaryProvider(locale, providerId, entries)

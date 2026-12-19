@@ -250,18 +250,23 @@ end
 -- of the button it is in. Wrap instead of widening a reader the player sized.
 local function layoutActions(m)
   if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+  if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton(true) end
   local available = math.max(1, panel:GetWidth() - 36)
   local previous, used, rows = nil, 0, 1
   local actions = Addon.lastQuest and Addon.lastQuest.catalog and panel.catalogActions or panel.actions
-  -- The Play button joins the row only when it is up, so a player without the
-  -- Spoken addon sees the row exactly as it has always been. Laid out anyway
-  -- it left a hole the width of a button and pushed everything beside it.
+  -- The Play and Play EN buttons join the row only when they are up, so a
+  -- player without the Spoken addon sees the row exactly as it has always been.
+  -- Laid out anyway they left a hole and pushed everything beside them.
   local playBtn = panel.questAudioButton
+  local enPlayBtn = panel.enAudioButton
+  local includePlay = playBtn and rawget(playBtn, "whwOptional") and playBtn:IsShown()
+  local includePlayEn = enPlayBtn and rawget(enPlayBtn, "whwOptional") and enPlayBtn:IsShown()
   local row = actions
-  if playBtn and rawget(playBtn, "whwOptional") and playBtn:IsShown() then
+  if includePlay or includePlayEn then
     row = {}
     for index, action in ipairs(actions) do row[index] = action end
-    row[#row + 1] = playBtn
+    if includePlay then row[#row + 1] = playBtn end
+    if includePlayEn then row[#row + 1] = enPlayBtn end
   end
   local baseHeight = m.buttonH
   for _, action in ipairs(row) do
@@ -373,7 +378,7 @@ local function layoutChrome()
   end
   panel.enTitle:ClearAllPoints()
   panel.enTitle:SetPoint("TOPLEFT", 18, -en.topPad)
-  panel.enTitle:SetPoint("RIGHT", panel, "CENTER", -12, 0)
+  panel.enTitle:SetPoint("TOPRIGHT", panel, "TOP", -12, -en.topPad)
   panel.scroll:ClearAllPoints()
   panel.enScroll:ClearAllPoints()
   local baseButtonH = m.buttonH
@@ -872,7 +877,7 @@ do
       if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
       if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
     end
-    for _, event in ipairs({ "CLIP_STARTED", "CLIP_STOPPED", "QUEUE_EMPTY", "AUDIO_CHANGED" }) do
+    for _, event in ipairs({ "CLIP_STARTED", "CLIP_STOPPED", "QUEUE_EMPTY", "AUDIO_CHANGED", "VOICE_PACKS_LOADED", "PART_SWITCHED" }) do
       pcall(Spoken.RegisterCallback, Spoken, event, onSpokenEvent)
     end
   end
@@ -887,6 +892,7 @@ do
       if spokenSync.lastClip ~= nil or spokenSync.lastSpeaking then
         spokenSync.lastClip, spokenSync.lastSpeaking = nil, false
         if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+        if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
       end
       clearSpokenHighlight()
       return
@@ -902,6 +908,7 @@ do
       spokenSync.lastClip = clip
       spokenSync.lastSpeaking = speaking
       if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+      if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
     end
 
     if not Addon.GetSpokenWordHighlight() or not speaking or not clip
@@ -1005,6 +1012,64 @@ do
   end
 end
 
+local function computeEnglishAudioInfo(lastQuest)
+  if not lastQuest or lastQuest.readOnly or lastQuest.passage == "book" then return nil end
+  local qid = lastQuest.id
+  local entry
+  if qid then
+    if Addon.GetEnglishQuestRecord then
+      entry = Addon.GetEnglishQuestRecord(qid)
+    elseif WordHunterWoW_QuestEN then
+      entry = WordHunterWoW_QuestEN[tonumber(qid)]
+    end
+  end
+  if type(entry) ~= "table" then entry = nil end
+  if entry then
+    local passageText
+    if lastQuest.passage == "progress" then
+      passageText = entry.progress
+    elseif lastQuest.passage == "reward" then
+      passageText = entry.completion
+    elseif lastQuest.passage == "sourceObjective" then
+      passageText = entry.sourceObjective
+    elseif lastQuest.passage == "title" then
+      passageText = entry.title
+    end
+    local matchedPassage = (passageText ~= nil and passageText ~= "")
+    local audioTranscript = matchedPassage and passageText
+      or ((entry.description and entry.description ~= "") and entry.description or nil)
+    return {
+      questID = tonumber(qid) or 0,
+      passage = lastQuest.passage or "offer",
+      matchesPassage = matchedPassage,
+      title = entry.title or LABELS.englishHeader,
+      transcript = audioTranscript,
+    }
+  elseif lastQuest.passage == "gossip" then
+    local npcTitle = LABELS.englishHeader
+    if type(lastQuest.gossipKey) == "number" and type(WordHunterWoW_ENNames_NPC) == "table"
+        and WordHunterWoW_ENNames_NPC[lastQuest.gossipKey] then
+      npcTitle = WordHunterWoW_ENNames_NPC[lastQuest.gossipKey]
+    end
+    return {
+      questID = 0,
+      passage = "gossip",
+      title = npcTitle,
+      gossipText = lastQuest.text,
+      transcript = nil,
+    }
+  elseif tonumber(qid) and tonumber(qid) > 0 then
+    return {
+      questID = tonumber(qid),
+      passage = lastQuest.passage or "offer",
+      matchesPassage = false,
+      title = LABELS.englishHeader,
+      transcript = nil,
+    }
+  end
+  return nil
+end
+
 local function refreshPanel(preserveWord)
   -- Shadowed for this render, so every measurement below is already in the
   -- player's chosen size.
@@ -1015,6 +1080,9 @@ local function refreshPanel(preserveWord)
   -- dictionary. Editing words from the list with the panel closed paid that on
   -- every Save. Reading the quest again re-renders, so nothing goes stale.
   if not panel:IsShown() then return end
+  -- Populate enAudioInfo before layoutChrome so layoutActions can include or
+  -- omit the Play EN button without a second layout pass.
+  panel.enAudioInfo = computeEnglishAudioInfo(Addon.lastQuest)
   -- The furniture first, and on every render rather than only when the layout
   -- is switched: the size slider calls straight in here, and a panel that moved
   -- its words now and its title on the next quest is the same complaint in
@@ -1187,6 +1255,10 @@ local function refreshPanel(preserveWord)
       end
     end
     panel.enPlain = table.concat(enPlainParts, "\n\n")
+    if panel.enAudioInfo and panel.enAudioInfo.passage == "gossip" and panel.enPlain ~= "" then
+      panel.enAudioInfo.transcript = panel.enPlain
+    end
+    if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
     for _, bit in ipairs(enBits) do
       if bit.spokenGlow then bit.spokenGlow:Hide() end
       bit:Hide()
@@ -2666,14 +2738,17 @@ function Addon.createPanel()
     if not (VoiceOver and quest and tonumber(quest.id) and tonumber(quest.id) > 0) then return nil end
     local Player = VoiceOver.Player
     local event = VoiceOver.Enums.SoundEvent.QuestAccept
-    if spokenClip and type(Player.Contains) == "function" and Player:Contains(spokenClip) then
+    if spokenClip and not spokenClip.whwEnglishAudio
+        and type(Player.Contains) == "function" and Player:Contains(spokenClip) then
       return spokenClip
     end
     if type(Player.Queued) == "function" then
       local ok, queue = pcall(Player.Queued, Player)
       if ok and type(queue) == "table" then
         for _, clip in ipairs(queue) do
-          if clip.questID == quest.id and clip.event == event then return clip end
+          if not clip.whwEnglishAudio and clip.questID == quest.id and clip.event == event then
+            return clip
+          end
         end
       end
     end
@@ -2688,6 +2763,7 @@ function Addon.createPanel()
       -- button that still says Play after you pressed it is a button that
       -- looks like it did nothing.
       if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+      if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
       if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
       return playing
     end
@@ -2698,6 +2774,17 @@ function Addon.createPanel()
       pcall(VoiceOver.Player.Remove, VoiceOver.Player, already)
       spokenClip = nil
       return done(false)
+    end
+    -- Stop any on-demand English clip first so switching back to German plays immediately.
+    if type(VoiceOver.Player.Queued) == "function" and type(VoiceOver.Player.Remove) == "function" then
+      local okQ, queue = pcall(VoiceOver.Player.Queued, VoiceOver.Player)
+      if okQ and type(queue) == "table" then
+        for _, clip in ipairs(queue) do
+          if clip.whwEnglishAudio == true then
+            pcall(VoiceOver.Player.Remove, VoiceOver.Player, clip)
+          end
+        end
+      end
     end
     spokenClip = {
       event = event,
@@ -2740,6 +2827,74 @@ function Addon.createPanel()
     playBtn:SetText(spokenPlaying(spokenQuestVoice(), quest) and "Stop" or "Play")
   end
   Addon.RefreshQuestAudioButton = refreshPlayButton
+
+  -- --- on-demand English Spoken audio for the EN column --------------------
+  local enPlayBtn = Addon.createActionButton(panel, "Play EN")
+  enPlayBtn.baseWidth = 74
+  rawset(enPlayBtn, "whwOptional", true)
+  enPlayBtn:Hide()
+  panel.enAudioButton = enPlayBtn
+  local enAudioListenerBound
+
+  local function bindEnglishAudioListener()
+    local audio = rawget(_G, "WordHunterWoW_ENAudio")
+    if audio and not enAudioListenerBound and type(audio.RegisterListener) == "function" then
+      enAudioListenerBound = true
+      audio.RegisterListener(function()
+        if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
+      end)
+    end
+    return audio
+  end
+
+  function Addon.ToggleEnglishQuestAudio(anchor)
+    local audio = bindEnglishAudioListener()
+    if audio and panel and panel.enAudioInfo then
+      audio.Toggle(panel.enAudioInfo, anchor or enPlayBtn)
+    end
+    if Addon.RefreshEnglishAudioButton then Addon.RefreshEnglishAudioButton() end
+    if Addon.RefreshQuestAudioButton then Addon.RefreshQuestAudioButton() end
+    if Addon.RefreshSpokenWordHighlight then Addon.RefreshSpokenWordHighlight(true) end
+  end
+
+  enPlayBtn:SetScript("OnClick", function(self) Addon.ToggleEnglishQuestAudio(self) end)
+  enPlayBtn:HookScript("OnEnter", function(self)
+    if not GameTooltip then return end
+    local audio = bindEnglishAudioListener()
+    if not (audio and panel and panel.enAudioInfo) then return end
+    local state = audio.GetState(panel.enAudioInfo)
+    GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+    GameTooltip:SetText(state.tooltipTitle or "Play English audio")
+    if state.tooltipBody and state.tooltipBody ~= "" then
+      GameTooltip:AddLine(state.tooltipBody, 0.8, 0.82, 0.88, true)
+    end
+    GameTooltip:Show()
+  end)
+  enPlayBtn:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
+
+  function Addon.RefreshEnglishAudioButton(inLayout)
+    if not panel or not enPlayBtn then return end
+    local wasShown = enPlayBtn:IsShown() and true or false
+    local audio = bindEnglishAudioListener()
+    local quest = Addon.lastQuest
+    local wanted = panel.integratedLayout == true
+      and not (quest and (quest.readOnly or quest.passage == "book"))
+      and audio ~= nil
+      and panel.enAudioInfo ~= nil
+    if not wanted then
+      enPlayBtn:Hide()
+      enPlayBtn.whwSoftDisabled = nil
+      if not inLayout and wasShown then layoutChrome() end
+      return
+    end
+    local state = audio.GetState(panel.enAudioInfo)
+    enPlayBtn:SetText(state.status == "playing" and "Stop EN" or "Play EN")
+    enPlayBtn.whwSoftDisabled = (state.status ~= "ready" and state.status ~= "playing") or nil
+    if Addon.Kit and Addon.Kit.PaintAction then Addon.Kit.PaintAction(enPlayBtn) end
+    enPlayBtn:Show()
+    if not inLayout and not wasShown then layoutChrome() end
+  end
+  bindEnglishAudioListener()
 
   local wordsBtn = Addon.createActionButton(panel, LABELS.wordsButton)
   wordsBtn.baseWidth = 52
@@ -2793,7 +2948,7 @@ function Addon.createPanel()
   panel.questAudioButton = playBtn
   panel.catalogActions = { copyQuest, wordsBtn, statsBtn, phase }
   if Addon.ButtonShortcut then
-    for _, entry in ipairs({ { playBtn, "PLAY" }, { statsBtn, "STATS" }, { wordsBtn, "WORDS" }, { copyQuest, "COPY" } }) do
+    for _, entry in ipairs({ { enPlayBtn, "PLAY_EN" }, { playBtn, "PLAY" }, { statsBtn, "STATS" }, { wordsBtn, "WORDS" }, { copyQuest, "COPY" } }) do
       Addon.ButtonShortcut(entry[1], entry[2], nil, Addon.ReaderPadKeys[entry[2]], true)
     end
   end

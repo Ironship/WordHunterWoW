@@ -621,7 +621,10 @@ end
 
 local function inPanel(panel, button)
   for action, key in pairs(Addon.ReaderPadKeys or {}) do
-    if button == key and (action ~= "PLAY" or (panel.questAudioButton and panel.questAudioButton:IsShown())) then
+    if type(key) == "function" then key = key() end
+    if key and button == key
+        and (action ~= "PLAY" or (panel.questAudioButton and panel.questAudioButton:IsShown()))
+        and (action ~= "PLAY_EN" or (panel.enAudioButton and panel.enAudioButton:IsShown())) then
       Addon.RunShortcut(action); return true
     end
   end
