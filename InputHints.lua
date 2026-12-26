@@ -132,6 +132,12 @@ end
 
 -- Frame-local pad controls take priority over ordinary game bindings. Only an
 -- explicit WordHunter binding replaces one of those controls.
+local function addBindingValues(add, ...)
+  for i = 1, select("#", ...) do
+    add(select(i, ...))
+  end
+end
+
 function Addon.ShortcutHint(action, keyboard, pad)
   local usingPad = Addon.GamePadHintsEnabled()
   if type(pad) == "function" then pad = pad() end
@@ -143,7 +149,7 @@ function Addon.ShortcutHint(action, keyboard, pad)
   end
   local typing = GetCurrentKeyBoardFocus and GetCurrentKeyBoardFocus()
   if action and GetBindingKey and (usingPad or not typing) then
-    for _, key in ipairs({ GetBindingKey(PREFIX .. action) }) do add(key) end
+    addBindingValues(add, GetBindingKey(PREFIX .. action))
   end
   if not usingPad and action == "SAVE" and Addon.editor and typing == Addon.editor.translation then
     add("ENTER")
@@ -161,14 +167,78 @@ function Addon.ShortcutHint(action, keyboard, pad)
 end
 
 local watchers = setmetatable({}, { __mode = "k" })
+local watcherHooked = setmetatable({}, { __mode = "k" })
+local syncWatcherDriver
+local activeRefreshGroups
+
+local function hasAncestor(frame, ancestor)
+  local cur = frame
+  while cur do
+    if cur == ancestor then return true end
+    cur = type(cur.GetParent) == "function" and cur:GetParent() or nil
+  end
+  return false
+end
+
+local function isFrameVisible(frame, hidingFrame)
+  if not frame then return false end
+  if hidingFrame and hasAncestor(frame, hidingFrame) then return false end
+  if type(frame.IsVisible) == "function" then
+    return frame:IsVisible() and true or false
+  end
+  local cur = frame
+  while cur do
+    if type(cur.IsShown) == "function" and not cur:IsShown() then return false end
+    cur = type(cur.GetParent) == "function" and cur:GetParent() or nil
+  end
+  return true
+end
+
+local function runFrameWatchers(frame)
+  local list = watchers[frame]
+  if not list then return end
+  for i = 1, #list do list[i]() end
+end
+
+local function onWatcherShow(self)
+  if syncWatcherDriver then syncWatcherDriver() end
+  runFrameWatchers(self)
+end
+
+local function onWatcherHide(self)
+  if syncWatcherDriver then syncWatcherDriver(self) end
+end
+
 function Addon.WatchInputHints(frame, refresh)
-  watchers[frame] = refresh
-  frame:HookScript("OnShow", refresh)
+  local list = watchers[frame]
+  if not list then
+    list = {}
+    watchers[frame] = list
+  end
+  list[#list + 1] = refresh
+  if not watcherHooked[frame] then
+    watcherHooked[frame] = true
+    frame:HookScript("OnShow", onWatcherShow)
+    frame:HookScript("OnHide", onWatcherHide)
+  end
   refresh()
+  if syncWatcherDriver then syncWatcherDriver() end
+end
+
+local function refreshWatchers(visibleOnly)
+  local prevGroups = activeRefreshGroups
+  local seenGroups = {}
+  activeRefreshGroups = seenGroups
+  for frame, list in pairs(watchers) do
+    if not visibleOnly or isFrameVisible(frame) then
+      for i = 1, #list do list[i]() end
+    end
+  end
+  activeRefreshGroups = prevGroups
 end
 
 function Addon.RefreshInputHints()
-  for _, refresh in pairs(watchers) do refresh() end
+  refreshWatchers(false)
 end
 
 function Addon.WindowInputHint(frame)
@@ -233,19 +303,28 @@ end
 -- `rowHeight` is the height the row the button is in has settled on; the
 -- button is made at least that tall. A button that belongs to a group (see
 -- GroupButtonShortcuts) works the row height out for itself.
+local groupHintHeights, groupKeys, groupScales = {}, {}, {}
+
 function Addon.LayoutButtonShortcut(button, scale, baseHeight, rowHeight)
   local group = rawget(button, "shortcutGroup")
   if group and rowHeight == nil then
-    local measured, tallest = {}, 0
+    if activeRefreshGroups and scale == nil and baseHeight == nil then
+      if activeRefreshGroups[group] then return rawget(group, "lastHeight") or 0 end
+      activeRefreshGroups[group] = true
+    end
+    local tallest = 0
     for index, member in ipairs(group) do
       local height, hintHeight, keys, memberScale = measureShortcut(member, scale, baseHeight)
-      measured[index] = { height, hintHeight, keys, memberScale }
-      tallest = math.max(tallest, height)
+      groupHintHeights[index] = hintHeight
+      groupKeys[index] = keys
+      groupScales[index] = memberScale
+      if height > tallest then tallest = height end
     end
     for index, member in ipairs(group) do
-      local m = measured[index]
-      placeShortcut(member, tallest, m[2], m[3], m[4])
+      placeShortcut(member, tallest, groupHintHeights[index], groupKeys[index], groupScales[index])
+      groupHintHeights[index], groupKeys[index], groupScales[index] = nil, nil, nil
     end
+    group.lastHeight = tallest
     return tallest
   end
   local height, hintHeight, keys, usedScale = measureShortcut(button, scale, baseHeight)
@@ -276,9 +355,11 @@ function Addon.ButtonShortcut(button, action, keyboard, pad, inline)
   end
   local function text() return Addon.ShortcutHint(action, keyboard, pad) end
   button.shortcutText = text
-  Addon.WatchInputHints(button, function()
-    if hint then Addon.LayoutButtonShortcut(button) end
-  end)
+  if hint then
+    Addon.WatchInputHints(button, function()
+      Addon.LayoutButtonShortcut(button)
+    end)
+  end
   button:HookScript("OnEnter", function(self)
     if not GameTooltip then return end
     if GameTooltip:GetOwner() ~= self then
@@ -292,6 +373,8 @@ function Addon.ButtonShortcut(button, action, keyboard, pad, inline)
   button:HookScript("OnLeave", function() if GameTooltip then GameTooltip:Hide() end end)
 end
 
+local PAD_MOVE_KEYS = { "PADDLEFT", "PADDRIGHT", "PADDUP", "PADDDOWN" }
+
 function Addon.PanelShortcutText()
   local parts = {}
   local function add(label, action, keyboard, pad)
@@ -302,7 +385,7 @@ function Addon.PanelShortcutText()
     parts[#parts + 1] = Addon.GamePadUI.Hint()
   elseif Addon.GamePadHintsEnabled() then
     local movement = {}
-    for _, key in ipairs({ "PADDLEFT", "PADDRIGHT", "PADDUP", "PADDDOWN" }) do
+    for _, key in ipairs(PAD_MOVE_KEYS) do
       local text = Addon.ShortcutHint(nil, nil, key)
       if text ~= "" then movement[#movement + 1] = text end
     end
@@ -355,13 +438,56 @@ local events = CreateFrame("Frame")
 Addon.inputHintsEvents = events
 for _, event in ipairs({ "PLAYER_LOGIN", "UPDATE_BINDINGS", "CVAR_UPDATE",
     "GAME_PAD_ACTIVE_CHANGED", "GAME_PAD_CONFIGS_CHANGED", "GAME_PAD_CONNECTED",
-    "GAME_PAD_DISCONNECTED", "MODIFIER_STATE_CHANGED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
+    "GAME_PAD_DISCONNECTED", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED" }) do
   -- Older clients do not know the controller events.
   pcall(events.RegisterEvent, events, event)
 end
+
+local activeDriver = false
+local pollWait, pollLast = 0, nil
+
+local function hasVisibleWatcher(hidingFrame)
+  for frame in pairs(watchers) do
+    if isFrameVisible(frame, hidingFrame) then return true end
+  end
+  return false
+end
+
+local function onInputStyleUpdate(_, elapsed)
+  pollWait = pollWait + (elapsed or 0)
+  if pollWait < 0.5 then return end
+  pollWait = 0
+  local now = Addon.GamePadHintsEnabled()
+  if pollLast ~= nil and now ~= pollLast then refreshWatchers(true) end
+  pollLast = now
+end
+
+-- Only watch high-frequency modifier changes and poll Gamepad Mode while at
+-- least one watched WordHunter frame is actually visible on screen. Hidden
+-- frames refresh themselves via their OnShow hook the moment they open.
+syncWatcherDriver = function(hidingFrame)
+  local want = hasVisibleWatcher(hidingFrame)
+  if want == activeDriver then return end
+  activeDriver = want
+  local canPoll = C_InputInterfaceStyle and type(C_InputInterfaceStyle.GetCurrentStyle) == "function"
+  if want then
+    pcall(events.RegisterEvent, events, "MODIFIER_STATE_CHANGED")
+    if canPoll then
+      pollWait = 0
+      pollLast = Addon.GamePadHintsEnabled()
+      events:SetScript("OnUpdate", onInputStyleUpdate)
+    end
+  else
+    pcall(events.UnregisterEvent, events, "MODIFIER_STATE_CHANGED")
+    events:SetScript("OnUpdate", nil)
+    pollWait, pollLast = 0, nil
+  end
+end
+
 events:SetScript("OnEvent", function(_, event, name)
   if event == "CVAR_UPDATE" and type(name) == "string" and not name:lower():match("^gamepad") then return end
-  Addon.RefreshInputHints()
+  if not activeDriver and not hasVisibleWatcher() then return end
+  refreshWatchers(true)
 end)
 
 -- The icon set the game draws its prompts from changes under an open window --
@@ -369,19 +495,9 @@ end)
 local iconSets = rawget(_G, "InputDeviceIconSetManager")
 if type(iconSets) == "table" and type(iconSets.RegisterActiveInputDeviceIconSetUpdatedCallback) == "function" then
   pcall(iconSets.RegisterActiveInputDeviceIconSetUpdatedCallback, iconSets,
-    function() Addon.RefreshInputHints() end, Addon)
+    function()
+      if activeDriver or hasVisibleWatcher() then refreshWatchers(true) end
+    end, Addon)
 end
 
--- Gamepad Mode raises no event when it is switched, so it is looked at twice a
--- second and the hints are redrawn only when the answer changes.
-if C_InputInterfaceStyle and type(C_InputInterfaceStyle.GetCurrentStyle) == "function" then
-  local wait, last = 0, nil
-  events:SetScript("OnUpdate", function(_, elapsed)
-    wait = wait + (elapsed or 0)
-    if wait < 0.5 then return end
-    wait = 0
-    local now = Addon.GamePadHintsEnabled()
-    if last ~= nil and now ~= last then Addon.RefreshInputHints() end
-    last = now
-  end)
-end
+syncWatcherDriver()

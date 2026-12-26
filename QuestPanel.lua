@@ -564,7 +564,15 @@ function Addon.HighlightEnglishForWord(word, deSentenceIndex, wordOccurrence, se
   if sentence and not sentenceOnly and Addon.MatchEnglishTokenIndexes then
     -- With the German sentence the word sits in, so it is placed among its
     -- neighbours rather than matched on its own: see alignSentence in Core.lua.
-    local deSentence = deSentenceIndex and Addon.SplitSentences(Addon.lastQuest.text)[deSentenceIndex]
+    local deSentence
+    if deSentenceIndex then
+      local deSentences = panel.deSentencesText == Addon.lastQuest.text and panel.deSentences
+      if not deSentences then
+        deSentences = Addon.SplitSentences(Addon.lastQuest.text)
+        panel.deSentencesText, panel.deSentences = Addon.lastQuest.text, deSentences
+      end
+      deSentence = deSentences[deSentenceIndex]
+    end
     wordTokens = Addon.MatchEnglishTokenIndexes(sentence, word, wordOccurrence, Addon.lastQuest.wordLocale, deSentence)
   end
   paintEnglishHighlight(index, wordTokens)
@@ -599,25 +607,36 @@ do
 
   spokenWordKey = function(text)
     if type(text) ~= "string" or text == "" then return "" end
-    local cleaned = text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    local cleaned = text:find("|", 1, true)
+      and text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+      or text
     local key = Addon.wordKey(cleaned)
     if key == "" then return "" end
     key = key:gsub("[%p]+", "")
-    for _, mark in ipairs(SPOKEN_PUNCT_MARKS) do
-      key = key:gsub(mark, "")
+    if key:find("[\194\226]") then
+      for i = 1, #SPOKEN_PUNCT_MARKS do
+        key = key:gsub(SPOKEN_PUNCT_MARKS[i], "")
+      end
     end
     return key
   end
+
+  local cachedSpoken, cachedSpokenOk
 
   local function spokenCaptionProvider()
     local Spoken = rawget(_G, "Spoken")
     if type(Spoken) ~= "table"
         or type(Spoken.IsCompatible) ~= "function"
         or type(Spoken.GetCaption) ~= "function" then
+      cachedSpoken, cachedSpokenOk = nil, false
       return nil
     end
-    local ok, compatible = pcall(Spoken.IsCompatible, Spoken, 1)
-    if not ok or not compatible then return nil end
+    if cachedSpoken ~= Spoken then
+      local ok, compatible = pcall(Spoken.IsCompatible, Spoken, 1)
+      cachedSpoken = Spoken
+      cachedSpokenOk = ok and compatible and true or false
+    end
+    if not cachedSpokenOk then return nil end
     return Spoken
   end
 
@@ -678,14 +697,19 @@ do
     end
   end
 
+  local activeWidgetsPool = {}
+
   local function restoreActiveWidgets(silent)
     local widgets = spokenSync.activeWidgets
     local kind = spokenSync.activeKind
     spokenSync.activeWidgets = nil
     spokenSync.activeKind = nil
     spokenSync.activeKey = nil
+    spokenSync.lastActiveWord = nil
     if not widgets then return end
-    for _, w in ipairs(widgets) do
+    for i = 1, #widgets do
+      local w = widgets[i]
+      widgets[i] = nil
       if w.spokenGlow then w.spokenGlow:Hide() end
       if not silent then
         if kind == "word" then
@@ -927,6 +951,7 @@ do
       spokenSync.clip = clip
       spokenSync.words = words
       spokenSync.layoutSerial = serial
+      spokenSync.lastActiveWord = nil
       spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped = nil, nil, nil
       spokenSync.targetKind = nil
 
@@ -950,6 +975,10 @@ do
       return
     end
 
+    if not force and not clipChanged and spokenSync.lastActiveWord == caption.activeWord then
+      return
+    end
+
     local targetPool = spokenSync.targetKind == "english" and enBits or wordButtons
     local indices = resolveActiveTargets(
       spokenSync.map, spokenSync.firstMapped, spokenSync.lastMapped, caption.activeWord, targetPool)
@@ -958,8 +987,9 @@ do
       return
     end
 
-    local key = spokenSync.targetKind .. ":" .. table.concat(indices, ",")
-    if not force and not clipChanged and spokenSync.activeKey == key then
+    local key = #indices == 1 and indices[1] or table.concat(indices, ",")
+    if not force and not clipChanged and spokenSync.activeKind == spokenSync.targetKind and spokenSync.activeKey == key then
+      spokenSync.lastActiveWord = caption.activeWord
       return
     end
 
@@ -972,12 +1002,16 @@ do
 
     restoreActiveWidgets()
 
-    local widgets = {}
-    for _, idx in ipairs(indices) do
-      local w = targetPool[idx]
-      if w and w:IsShown() then widgets[#widgets + 1] = w end
+    local widgets = activeWidgetsPool
+    local n = 0
+    for i = 1, #indices do
+      local w = targetPool[indices[i]]
+      if w and w:IsShown() then
+        n = n + 1
+        widgets[n] = w
+      end
     end
-    if #widgets == 0 then
+    if n == 0 then
       clearSpokenHighlight()
       return
     end
@@ -985,6 +1019,7 @@ do
     spokenSync.activeKey = key
     spokenSync.activeKind = spokenSync.targetKind
     spokenSync.activeWidgets = widgets
+    spokenSync.lastActiveWord = caption.activeWord
     applySpokenHighlight(spokenSync.targetKind, widgets)
 
     local first = widgets[1]
@@ -1068,6 +1103,45 @@ local function computeEnglishAudioInfo(lastQuest)
     }
   end
   return nil
+end
+
+local function wordButtonOnEnter(self)
+  hoveredWordButton = self
+  if not self.readOnly and self.word and self.word ~= "" then
+    Addon.HighlightEnglishForWord(self.word, self.sentenceIndex, self.wordOccurrence, recallGated(self))
+  end
+end
+
+local function wordButtonOnLeave(self)
+  if hoveredWordButton == self then hoveredWordButton = nil end
+  if selectedHighlight then
+    Addon.HighlightEnglishForWord(selectedHighlight[1], selectedHighlight[2], selectedHighlight[3], true)
+  elseif spokenSync.englishSentence ~= nil then
+    Addon.HighlightEnglishForWord(nil, spokenSync.englishSentence, nil, true)
+  else
+    Addon.HighlightEnglishForWord(nil, nil, nil, true)
+  end
+end
+
+local function wordButtonOnClick(self)
+  if self.readOnly then return end
+  local lastQuest = Addon.lastQuest
+  if not lastQuest then return end
+  local gated = recallGated(self)
+  selectedHighlight = { self.word, self.sentenceIndex, self.wordOccurrence, gated }
+  Addon.HighlightEnglishForWord(self.word, self.sentenceIndex, self.wordOccurrence, gated)
+  local deSentences = panel and panel.deSentencesText == lastQuest.text and panel.deSentences
+  if not deSentences then
+    deSentences = Addon.SplitSentences(lastQuest.text)
+    if panel then panel.deSentencesText, panel.deSentences = lastQuest.text, deSentences end
+  end
+  local context = (self.sentenceIndex and deSentences[self.sentenceIndex])
+    or sentenceForWord(lastQuest.text, self.word)
+  Addon.lastOpened = { index = self.gridIndex, serial = panel.layoutSerial, key = self.key }
+  -- Which of the sentence's copies of the word this is, so the editor can
+  -- tell whether it is one half of a split verb.
+  Addon.openEditor(self.word, context, lastQuest.id, lastQuest.title,
+    { origin = "panel", locale = self.wordLocale, occurrence = self.wordOccurrence })
 end
 
 local function refreshPanel(preserveWord)
@@ -1405,6 +1479,9 @@ local function refreshPanel(preserveWord)
         button.underline:SetPoint("BOTTOMRIGHT", -1, 1)
         button:SetHighlightTexture("Interface\\Buttons\\WHITE8X8", "BLEND")
         button:GetHighlightTexture():SetVertexColor(0.30, 0.42, 0.55, 0.20)
+        button:SetScript("OnEnter", wordButtonOnEnter)
+        button:SetScript("OnLeave", wordButtonOnLeave)
+        button:SetScript("OnClick", wordButtonOnClick)
         wordButtons[used] = button
       end
       button:SetHeight(TOKEN_H)
@@ -1457,42 +1534,13 @@ local function refreshPanel(preserveWord)
       end
       button.word = word
       button.key = key
+      button.readOnly = readOnly
       button.spokenKey = spokenWordKey(word ~= "" and word or token)
       button.wordLocale = wordLocale
       button.sentenceIndex = deSentenceOfToken[deTokenNum]
       local occKey = tostring(button.sentenceIndex or 0) .. "\0" .. key
       wordOccurrenceInSentence[occKey] = (wordOccurrenceInSentence[occKey] or 0) + 1
       button.wordOccurrence = wordOccurrenceInSentence[occKey]
-      button:SetScript("OnEnter", function(self)
-        hoveredWordButton = self
-        if not readOnly and self.word and self.word ~= "" then
-          Addon.HighlightEnglishForWord(self.word, self.sentenceIndex, self.wordOccurrence, recallGated(self))
-        end
-      end)
-      button:SetScript("OnLeave", function(self)
-        if hoveredWordButton == self then hoveredWordButton = nil end
-        if selectedHighlight then
-          Addon.HighlightEnglishForWord(selectedHighlight[1], selectedHighlight[2], selectedHighlight[3], true)
-        elseif spokenSync.englishSentence ~= nil then
-          Addon.HighlightEnglishForWord(nil, spokenSync.englishSentence, nil, true)
-        else
-          Addon.HighlightEnglishForWord(nil, nil, nil, true)
-        end
-      end)
-      button:SetScript("OnClick", function(self)
-        if readOnly then return end
-        local gated = recallGated(self)
-        selectedHighlight = { self.word, self.sentenceIndex, self.wordOccurrence, gated }
-        Addon.HighlightEnglishForWord(self.word, self.sentenceIndex, self.wordOccurrence, gated)
-        local deSentences = Addon.SplitSentences(lastQuest.text)
-        local context = (self.sentenceIndex and deSentences[self.sentenceIndex])
-          or sentenceForWord(lastQuest.text, self.word)
-        Addon.lastOpened = { index = self.gridIndex, serial = panel.layoutSerial, key = self.key }
-        -- Which of the sentence's copies of the word this is, so the editor can
-        -- tell whether it is one half of a split verb.
-        Addon.openEditor(self.word, context, lastQuest.id, lastQuest.title,
-          { origin = "panel", locale = wordLocale, occurrence = self.wordOccurrence })
-      end)
       button:SetEnabled(not readOnly and word ~= "")
       button:Show()
     end
@@ -2056,16 +2104,66 @@ local function readableLayer(frame)
   return strata, level
 end
 
+local function readableNumber(v)
+  return not isSecret(v) and type(v) == "number"
+end
+
 local function overlapsOnScreen(a, b)
   local al, ab, aw, ah = a:GetRect()
   local bl, bb, bw, bh = b:GetRect()
   local as, bs = a:GetEffectiveScale(), b:GetEffectiveScale()
-  for _, v in ipairs({ al, ab, aw, ah, bl, bb, bw, bh, as, bs }) do
-    if isSecret(v) or type(v) ~= "number" then return false end
+  if not (readableNumber(al) and readableNumber(ab) and readableNumber(aw) and readableNumber(ah)
+      and readableNumber(bl) and readableNumber(bb) and readableNumber(bw) and readableNumber(bh)
+      and readableNumber(as) and readableNumber(bs)) then
+    return false
   end
   al, ab, aw, ah = al * as, ab * as, aw * as, ah * as
   bl, bb, bw, bh = bl * bs, bb * bs, bw * bs, bh * bs
   return al < bl + bw and bl < al + aw and ab < bb + bh and bb < ab + ah
+end
+
+local includeLayer, includeLayerChildren
+includeLayerChildren = function(strata, level, ...)
+  for i = 1, select("#", ...) do
+    local child = select(i, ...)
+    if child and child:IsShown() then
+      level = includeLayer(child, strata, level)
+    end
+  end
+  return level
+end
+
+includeLayer = function(frame, strata, level)
+  local other, otherLevel = readableLayer(frame)
+  if other == strata and otherLevel > level then level = otherLevel end
+  if type(frame.GetChildren) == "function" then
+    level = includeLayerChildren(strata, level, frame:GetChildren())
+  end
+  return level
+end
+
+local clearLayer, clearLayerChildren
+clearLayerChildren = function(strata, level, ...)
+  for i = 1, select("#", ...) do
+    local child = select(i, ...)
+    if child and child:IsShown() then
+      strata, level = clearLayer(child, strata, level)
+    end
+  end
+  return strata, level
+end
+
+clearLayer = function(frame, strata, level)
+  local other, otherLevel = readableLayer(frame)
+  if other and (sideTabStrata[other] or 0) > (sideTabStrata[strata] or 0) then
+    strata, level = other, otherLevel + 1
+  elseif other == strata and otherLevel >= level then
+    level = otherLevel + 1
+  end
+  if type(frame.GetChildren) == "function" then
+    strata, level = clearLayerChildren(strata, level, frame:GetChildren())
+  end
+  return strata, level
 end
 
 local function sideTabLayer(button, host)
@@ -2089,38 +2187,17 @@ local function sideTabLayer(button, host)
     -- Above the window's art in its strata. A child in a higher one (a menu, a
     -- map pin, another addon's panel) is a layer of its own, and following it
     -- put the tab over every window in front of this one.
-    local function include(frame)
-      local other, otherLevel = readableLayer(frame)
-      if other == strata and otherLevel > level then level = otherLevel end
-      if type(frame.GetChildren) == "function" then
-        for _, child in ipairs({ frame:GetChildren() }) do
-          if child:IsShown() then include(child) end
-        end
-      end
-    end
-    include(host)
-    level = level + 1
+    level = includeLayer(host, strata, level) + 1
   end
   -- Over Spoken's map panel and its tab, rim and all, only where they cover
   -- this tab: Spoken makes room only for tabs it can see, and where the game's
   -- are hidden it lays its panel where these hang.
   if host == WorldMapFrame then
-    local function clear(frame)
-      local other, otherLevel = readableLayer(frame)
-      if other and (sideTabStrata[other] or 0) > (sideTabStrata[strata] or 0) then
-        strata, level = other, otherLevel + 1
-      elseif other == strata and otherLevel >= level then
-        level = otherLevel + 1
+    for i = 1, #SPOKEN_MAP_FRAMES do
+      local dock = usableFrame(rawget(_G, SPOKEN_MAP_FRAMES[i]))
+      if dock and dock:IsShown() and overlapsOnScreen(button, dock) then
+        strata, level = clearLayer(dock, strata, level)
       end
-      if type(frame.GetChildren) == "function" then
-        for _, child in ipairs({ frame:GetChildren() }) do
-          if child:IsShown() then clear(child) end
-        end
-      end
-    end
-    for _, name in ipairs(SPOKEN_MAP_FRAMES) do
-      local dock = usableFrame(rawget(_G, name))
-      if dock and dock:IsShown() and overlapsOnScreen(button, dock) then clear(dock) end
     end
   end
   return strata, level
@@ -2146,7 +2223,11 @@ local function syncSideTabLayer(button, elapsed)
     button.wordHunterTreeElapsed = 0
     strata, level = sideTabLayer(button, host)
     if not strata then return end
-    button.wordHunterLayerCache = { host = host, strata = strata, level = level }
+    if cached then
+      cached.host, cached.strata, cached.level = host, strata, level
+    else
+      button.wordHunterLayerCache = { host = host, strata = strata, level = level }
+    end
   end
   local ownStrata, ownLevel = button:GetFrameStrata(), button:GetFrameLevel()
   if isSecret(ownStrata) or ownStrata ~= strata then button:SetFrameStrata(strata) end
@@ -2157,7 +2238,10 @@ end
 local function followSideTabHost(button, host, tab)
   button.wordHunterLayerHost = host
   button.wordHunterLayerTab = tab
-  button:SetScript("OnUpdate", syncSideTabLayer)
+  if not rawget(button, "wordHunterLayerTracked") then
+    button.wordHunterLayerTracked = true
+    button:SetScript("OnUpdate", syncSideTabLayer)
+  end
   syncSideTabLayer(button)
 end
 
@@ -2592,11 +2676,15 @@ function Addon.createPanel()
     clearSpokenHighlight()
   end)
   panel:SetScript("OnUpdate", function(_, elapsed)
-    if not rawget(_G, "Spoken") and spokenSync.lastClip == nil and not spokenSync.activeWidgets then
+    local Spoken = rawget(_G, "Spoken")
+    if not Spoken and spokenSync.lastClip == nil and not spokenSync.activeWidgets then
       return
     end
     spokenSync.elapsed = spokenSync.elapsed + (elapsed or 0)
-    if spokenSync.elapsed < 0.05 then return end
+    -- When Spoken callbacks are bound and nothing is speaking, CLIP_STARTED
+    -- wakes highlighting immediately; keep only a slow safety poll.
+    local interval = (not spokenSync.lastSpeaking and spokenSync.callbacksBound == Spoken) and 0.5 or 0.05
+    if spokenSync.elapsed < interval then return end
     spokenSync.elapsed = 0
     Addon.RefreshSpokenWordHighlight()
   end)

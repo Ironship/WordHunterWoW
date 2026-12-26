@@ -39,6 +39,18 @@ end
 -- client without it. Every call is probed, as in Compat.lua.
 local GLYPH_SIZE = 24
 
+local function resolveGameGlyph(util, key)
+  local labels = {}
+  for _, part in ipairs(util.GetInputIconNameFromBindingKey(key)) do
+    local textures = util.GetActiveInputIconButtonTextures(part)
+    local atlas = textures and util.GetNormalActiveInputIconButtonTexture(part)
+    -- A part with no icon of its own leaves the whole key to the older answer.
+    if type(atlas) ~= "string" then return nil end
+    labels[#labels + 1] = CreateAtlasMarkup(atlas, GLYPH_SIZE, GLYPH_SIZE)
+  end
+  if #labels > 0 then return table.concat(labels, " + ") end
+end
+
 local function gameGlyph(key)
   local util = rawget(_G, "InputIconTextureSetUtility")
   if type(util) ~= "table" or type(CreateAtlasMarkup) ~= "function"
@@ -47,17 +59,7 @@ local function gameGlyph(key)
       or type(util.GetNormalActiveInputIconButtonTexture) ~= "function" then
     return nil
   end
-  local ok, text = pcall(function()
-    local labels = {}
-    for _, part in ipairs(util.GetInputIconNameFromBindingKey(key)) do
-      local textures = util.GetActiveInputIconButtonTextures(part)
-      local atlas = textures and util.GetNormalActiveInputIconButtonTexture(part)
-      -- A part with no icon of its own leaves the whole key to the older answer.
-      if type(atlas) ~= "string" then return nil end
-      labels[#labels + 1] = CreateAtlasMarkup(atlas, GLYPH_SIZE, GLYPH_SIZE)
-    end
-    if #labels > 0 then return table.concat(labels, " + ") end
-  end)
+  local ok, text = pcall(resolveGameGlyph, util, key)
   if ok and type(text) == "string" and text ~= "" then return text end
 end
 
@@ -174,9 +176,11 @@ local function candidates(host)
   return out
 end
 
+local NAV_DIRECTIONS = { PADDUP = -1, PADDDOWN = 1, PADDLEFT = -1, PADDRIGHT = 1 }
+
 function UI.Navigate(host, key)
   if inCombat() or UI.ConsolePortActive() then return false end
-  local direction = ({ PADDUP = -1, PADDDOWN = 1, PADDLEFT = -1, PADDRIGHT = 1 })[key]
+  local direction = NAV_DIRECTIONS[key]
   if not direction and key ~= "PAD1" then return false end
   local nodes, index = candidates(host)
   if #nodes == 0 then return false end
