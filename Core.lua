@@ -1500,6 +1500,32 @@ end
 local ABBREVIATIONS = { ["dr."] = true, ["mr."] = true, ["mrs."] = true,
   ["ms."] = true, ["z.b."] = true, ["d.h."] = true, ["bzw."] = true,
   ["e.g."] = true, ["i.e."] = true }
+local SENTENCE_END_QUOTES = { "“", "”", "’", "»" }
+
+local splitSentCache, splitSentCount = {}, 0
+local splitParaCache, splitParaCount = {}, 0
+
+local function splitParagraphsCached(text)
+  text = tostring(text or "")
+  local cached = splitParaCache[text]
+  if cached then return cached end
+  local paras = Addon.SplitParagraphs(text)
+  if splitParaCount >= 32 then splitParaCache, splitParaCount = {}, 0 end
+  splitParaCache[text] = paras
+  splitParaCount = splitParaCount + 1
+  return paras
+end
+
+local function splitSentencesCached(text)
+  text = tostring(text or "")
+  local cached = splitSentCache[text]
+  if cached then return cached[1], cached[2] end
+  local out, spans = Addon.SplitSentences(text)
+  if splitSentCount >= 64 then splitSentCache, splitSentCount = {}, 0 end
+  splitSentCache[text] = { out, spans }
+  splitSentCount = splitSentCount + 1
+  return out, spans
+end
 
 function Addon.SplitSentences(text)
   text = tostring(text or "")
@@ -1517,7 +1543,10 @@ function Addon.SplitSentences(text)
     if last and text:sub(last + 1, start - 1):find("[\r\n]") then finish() end
     first, last = first or start, after - 1
     local ending = token:gsub('["\'>%)%]]+$', '')
-    for _, quote in ipairs({ "“", "”", "’", "»" }) do ending = stripMark(ending, quote) end
+    local b1, b2 = ending:byte(1), ending:byte(#ending)
+    if b1 == 194 or b1 == 226 or (b2 and b2 >= 128) then
+      for i = 1, #SENTENCE_END_QUOTES do ending = stripMark(ending, SENTENCE_END_QUOTES[i]) end
+    end
     if (ending:find("[.!?]$") or ending:sub(-3) == "…")
       and not ABBREVIATIONS[Addon.utf8Lower(ending)] then finish() end
   end
@@ -1530,7 +1559,7 @@ end
 -- for the word hits the first repeat instead.
 function Addon.TokenSentenceIndexes(text)
   local indexes = {}
-  local _, spans = Addon.SplitSentences(text)
+  local _, spans = splitSentencesCached(text)
   local si = 1
   for start in tostring(text or ""):gmatch("()%S+") do
     while spans[si] and start > spans[si].finish do si = si + 1 end
@@ -1542,7 +1571,7 @@ end
 function Addon.SentenceContaining(text, word)
   local needle = Addon.wordKey(word)
   if needle == "" then return nil, nil end
-  local sentences = Addon.SplitSentences(text)
+  local sentences = splitSentencesCached(text)
   for i, sentence in ipairs(sentences) do
     for token in sentence:gmatch("%S+") do
       if Addon.wordKey(token) == needle then return i, sentence end
@@ -1570,11 +1599,10 @@ local function mapSentenceIndex(deIndex, deCount, enCount)
   return math.min(enCount, math.max(1, mapped))
 end
 
-local function locateSentence(text, globalIndex)
-  local paras = Addon.SplitParagraphs(text)
+local function locateSentence(paras, globalIndex)
   local seen = 0
   for p, para in ipairs(paras) do
-    local n = #Addon.SplitSentences(para)
+    local n = #splitSentencesCached(para)
     if globalIndex <= seen + n then
       return p, globalIndex - seen
     end
@@ -1582,12 +1610,12 @@ local function locateSentence(text, globalIndex)
   end
   local last = #paras
   if last == 0 then return 1, 1 end
-  return last, math.max(1, #Addon.SplitSentences(paras[last]))
+  return last, math.max(1, #splitSentencesCached(paras[last]))
 end
 
 local function matchInPair(deText, enText, word, deIndex, locale)
-  local deSentences = Addon.SplitSentences(deText)
-  local enSentences = Addon.SplitSentences(enText)
+  local deSentences = splitSentencesCached(deText)
+  local enSentences = splitSentencesCached(enText)
   if #enSentences == 0 then return nil, nil end
   deIndex = math.min(#deSentences, math.max(1, deIndex or 1))
   if #deSentences == #enSentences then
@@ -1638,19 +1666,19 @@ function Addon.MatchEnglishSentence(deText, enText, word, deSentenceIndex, local
   -- With an index the word is only a refinement, so it may be absent. The
   -- voiceover asks this way: it knows the sentence it is reading and there is
   -- no word being clicked.
-  local deParas = Addon.SplitParagraphs(deText)
-  local enParas = Addon.SplitParagraphs(enText)
-  local deSentences = Addon.SplitSentences(deText)
-  local enSentences = Addon.SplitSentences(enText)
+  local deParas = splitParagraphsCached(deText)
+  local enParas = splitParagraphsCached(enText)
+  local deSentences = splitSentencesCached(deText)
+  local enSentences = splitSentencesCached(enText)
   if #enSentences == 0 then return nil, nil end
   deSentenceIndex = math.min(math.max(1, deSentenceIndex), math.max(1, #deSentences))
   if #deParas == #enParas and #deParas > 0 then
-    local pIndex, localIndex = locateSentence(deText, deSentenceIndex)
+    local pIndex, localIndex = locateSentence(deParas, deSentenceIndex)
     local mappedLocal, localSentence = matchInPair(deParas[pIndex], enParas[pIndex], word, localIndex, locale)
     if localSentence then
       local seen = 0
       for i = 1, pIndex - 1 do
-        seen = seen + #Addon.SplitSentences(enParas[i])
+        seen = seen + #splitSentencesCached(enParas[i])
       end
       local gi = seen + (mappedLocal or 1)
       if enSentences[gi] then return gi, enSentences[gi] end
@@ -1934,18 +1962,34 @@ end
 
 -- The words the key leaves out: the game writes the character's name, class
 -- and race where the stored texts say {name}, {class} and {race}.
+local cachedClassFn, cachedClassKey
+local cachedRaceFn, cachedRaceKey
+
+local function safeUnitWordKey(read)
+  if type(read) ~= "function" then return nil end
+  local ok, value = pcall(read, "player")
+  if ok and type(value) == "string" and value ~= ""
+      and not (Addon.IsSecretValue and Addon.IsSecretValue(value)) then
+    local key = Addon.wordKey(value)
+    if key ~= "" then return key end
+  end
+  return nil
+end
+
 local function characterWords()
   local out = {}
   local name = Addon.PlayerName and Addon.PlayerName()
   if name then out[Addon.wordKey(name)] = true end
-  for _, read in ipairs({ UnitClass, UnitRace }) do
-    if type(read) == "function" then
-      local ok, value = pcall(read, "player")
-      if ok and type(value) == "string" and not (Addon.IsSecretValue and Addon.IsSecretValue(value)) then
-        out[Addon.wordKey(value)] = true
-      end
-    end
+  if cachedClassFn ~= UnitClass or not cachedClassKey then
+    cachedClassFn = UnitClass
+    cachedClassKey = safeUnitWordKey(UnitClass)
   end
+  if cachedRaceFn ~= UnitRace or not cachedRaceKey then
+    cachedRaceFn = UnitRace
+    cachedRaceKey = safeUnitWordKey(UnitRace)
+  end
+  if cachedClassKey then out[cachedClassKey] = true end
+  if cachedRaceKey then out[cachedRaceKey] = true end
   return out
 end
 
@@ -2051,13 +2095,21 @@ local function wordCandidates(deWord, locale)
   return phrases, lexiconStems(key, locale), key, alike
 end
 
+local enSideCache, enSideCount = {}, 0
+
 local function englishSide(enSentence)
-  local tokens = Addon.FlattenTokens(enSentence)
+  local keyStr = tostring(enSentence or "")
+  local cached = enSideCache[keyStr]
+  if cached then return cached[1], cached[2] end
+  local tokens = Addon.FlattenTokens(keyStr)
   local keys, stems = {}, {}
   for i, token in ipairs(tokens) do
     keys[i] = Addon.wordKey(token)
     stems[i] = keys[i] ~= "" and Addon.EnglishStem(keys[i]) or ""
   end
+  if enSideCount >= 64 then enSideCache, enSideCount = {}, 0 end
+  enSideCache[keyStr] = { keys, stems }
+  enSideCount = enSideCount + 1
   return keys, stems
 end
 
@@ -2120,6 +2172,15 @@ local function placements(phrases, lexicon, enKeys, enStems, alike, out, weight)
   return out
 end
 
+local ALONE_BANDS = { { 1, 99 }, { 0.8, 1 }, { 0, 0.8 } }
+
+local function sortInBand(a, b)
+  if a.score ~= b.score then return a.score > b.score end
+  return a.start < b.start
+end
+
+local function sortByStart(a, b) return a.start < b.start end
+
 -- The old way, kept for a caller that has only the word and not the German
 -- sentence around it: the occurrence-th place in text order where anything the
 -- word may stand for appears. A gloss match first; a near miss only when there
@@ -2130,17 +2191,14 @@ local function matchWordAlone(enSentence, deWord, occurrence, locale)
   local phrases, lexicon, _, alike = wordCandidates(deWord, locale)
   local found = placements(phrases, lexicon, enKeys, enStems, alike)
   local chosen
-  for _, band in ipairs({ { 1, 99 }, { 0.8, 1 }, { 0, 0.8 } }) do
+  for _, band in ipairs(ALONE_BANDS) do
     local inBand = {}
     for _, hit in ipairs(found) do
       if hit.score >= band[1] and hit.score < band[2] and hit.score >= LEXICON_FLOOR then
         inBand[#inBand + 1] = hit
       end
     end
-    table.sort(inBand, function(a, b)
-      if a.score ~= b.score then return a.score > b.score end
-      return a.start < b.start
-    end)
+    table.sort(inBand, sortInBand)
     chosen = {}
     local occupied = {}
     for _, hit in ipairs(inBand) do
@@ -2155,7 +2213,7 @@ local function matchWordAlone(enSentence, deWord, occurrence, locale)
     end
     if #chosen > 0 then break end
   end
-  table.sort(chosen, function(a, b) return a.start < b.start end)
+  table.sort(chosen, sortByStart)
   -- ponytail: occurrence order is only a hint across languages; do not clamp
   -- a missing occurrence to a different word.
   local hit = chosen[occurrence or 1]
@@ -2205,10 +2263,14 @@ ohne um bis seit und oder aber doch denn sondern dass ob wenn als wie weil da da
 end
 
 local COORDINATORS = { und = true, oder = true, aber = true, sondern = true, denn = true, doch = true }
+local CLAUSE_END_QUOTES = { "“", "”", "»", "«" }
 
 local function endsClause(token)
   local bare = token:gsub("[\"'%)%]>]+$", "")
-  for _, mark in ipairs({ "“", "”", "»", "«" }) do bare = stripMark(bare, mark) end
+  local b1, b2 = bare:byte(1), bare:byte(#bare)
+  if b1 == 194 or b1 == 226 or (b2 and b2 >= 128) then
+    for i = 1, #CLAUSE_END_QUOTES do bare = stripMark(bare, CLAUSE_END_QUOTES[i]) end
+  end
   return bare:find("[%.,;:!?]$") ~= nil or bare:sub(-3) == ELLIPSIS
 end
 
@@ -2324,6 +2386,17 @@ function Addon.SeparableVerbPairs(sentence, locale)
   return found, tokens
 end
 
+local function betterClaim(a, sa, b, sb)
+  if sa ~= sb then return sa > sb end
+  if a.len ~= b.len then return a.len > b.len end
+  if a.de ~= b.de then return a.de < b.de end
+  return a.start < b.start
+end
+
+local function sortFirstClaims(a, b)
+  return betterClaim(a, a.score, b, b.score)
+end
+
 -- The whole German sentence against the whole English one. Every German word
 -- puts in its claims -- the gloss, the near miss, the lexicon -- and the
 -- strongest claim anywhere in the sentence is settled first, so an English
@@ -2402,13 +2475,7 @@ local function alignSentence(deSentence, enSentence, locale)
     links[claim.de] = claim
     for i = claim.start, claim.start + claim.len - 1 do taken[i] = (taken[i] or 0) + 1 end
   end
-  local function better(a, sa, b, sb)
-    if sa ~= sb then return sa > sb end
-    if a.len ~= b.len then return a.len > b.len end
-    if a.de ~= b.de then return a.de < b.de end
-    return a.start < b.start
-  end
-  table.sort(first, function(a, b) return better(a, a.score, b, b.score) end)
+  table.sort(first, sortFirstClaims)
   for _, claim in ipairs(first) do
     if free(claim) then take(claim) end
   end
@@ -2426,7 +2493,7 @@ local function alignSentence(deSentence, enSentence, locale)
           score = score * NEIGHBOUR
         end
         if (claim.base >= 0.5 or score >= LEXICON_FLOOR)
-          and (not best or better(claim, score, best, bestScore)) then
+          and (not best or betterClaim(claim, score, best, bestScore)) then
           best, bestScore = claim, score
         end
       end
@@ -2484,7 +2551,7 @@ Addon.AlignSentence = alignSentence
 -- is placed among all its neighbours (alignSentence); without it -- a caller
 -- written before it existed -- the word is matched on its own as it always was.
 function Addon.MatchEnglishTokenIndexes(enSentence, deWord, occurrence, locale, deSentence)
-  if #Addon.FlattenTokens(enSentence) == 0 then return {} end
+  if not tostring(enSentence or ""):find("%S") then return {} end
   if deSentence and Addon.trim(deSentence) ~= "" then
     local links, keys, partner = alignSentence(deSentence, enSentence, locale)
     local want, seen = Addon.wordKey(deWord), 0
@@ -2493,10 +2560,15 @@ function Addon.MatchEnglishTokenIndexes(enSentence, deWord, occurrence, locale, 
         seen = seen + 1
         if seen == (occurrence or 1) then
           local set = {}
-          for _, at in ipairs({ i, partner[i] }) do
-            local link = links[at]
-            if link then
-              for j = link.start, link.start + link.len - 1 do set[j] = true end
+          local link = links[i]
+          if link then
+            for j = link.start, link.start + link.len - 1 do set[j] = true end
+          end
+          local mate = partner[i]
+          if mate then
+            local mateLink = links[mate]
+            if mateLink then
+              for j = mateLink.start, mateLink.start + mateLink.len - 1 do set[j] = true end
             end
           end
           return set
@@ -2509,10 +2581,15 @@ function Addon.MatchEnglishTokenIndexes(enSentence, deWord, occurrence, locale, 
   return matchWordAlone(enSentence, deWord, occurrence, locale)
 end
 
+local CLEAN_MARKS = { "„", "“", "”", "‚", "‘", "’", "«", "»", "…", "–", "—", "¿", "¡" }
+
 function Addon.cleanWord(token)
   local word = Addon.trim(token):gsub("^[%p]+", ""):gsub("[%p]+$", "")
-  for _, mark in ipairs({ "„", "“", "”", "‚", "‘", "’", "«", "»", "…", "–", "—", "¿", "¡" }) do
-    word = stripMark(word, mark)
+  local b1, b2 = word:byte(1), word:byte(#word)
+  if b1 == 194 or b1 == 226 or (b2 and b2 >= 128) then
+    for i = 1, #CLEAN_MARKS do
+      word = stripMark(word, CLEAN_MARKS[i])
+    end
   end
   return Addon.trim(word)
 end
@@ -2522,6 +2599,13 @@ end
 -- unfolded capital never matches and the word also gets its own list entry.
 -- Latin-1 Supplement capitals are C3 80..9E and lowercase to the same byte + 0x20;
 -- C3 97 in that range is the multiplication sign, not a letter.
+local LATIN1_LOWER = {}
+for code = 0x80, 0x9E do
+  if code ~= 0x97 then
+    LATIN1_LOWER["\195" .. string.char(code)] = "\195" .. string.char(code + 0x20)
+  end
+end
+
 local LATIN_EXTRA_LOWER = {
   ["Œ"] = "œ", ["Ÿ"] = "ÿ", ["Š"] = "š", ["Ž"] = "ž", ["Đ"] = "đ",
 }
@@ -2531,21 +2615,21 @@ function Addon.utf8Lower(text)
   if not text:find("[\128-\255]") then return strlower(text) end
   -- wordKey folds these to ss before lowercasing; search/sort go through here
   -- alone, so without this "strasse" never finds Straße.
-  text = text:gsub("ẞ", "ss"):gsub("ß", "ss")
-  text = text:gsub("\195([\128-\158])", function(byte)
-    local code = string.byte(byte)
-    if code == 0x97 then return "\195" .. byte end
-    return "\195" .. string.char(code + 0x20)
-  end)
-  for upper, lower in pairs(LATIN_EXTRA_LOWER) do
-    text = text:gsub(upper, lower)
+  if text:find("\225\186\158", 1, true) then text = text:gsub("ẞ", "ss") end
+  if text:find("\195\159", 1, true) then text = text:gsub("ß", "ss") end
+  if text:find("\195", 1, true) then
+    text = text:gsub("\195[\128-\158]", LATIN1_LOWER)
+  end
+  if text:find("[\196\197]") then
+    for upper, lower in pairs(LATIN_EXTRA_LOWER) do
+      text = text:gsub(upper, lower)
+    end
   end
   return strlower(text)
 end
 
 function Addon.wordKey(word)
-  local cleaned = Addon.cleanWord(word):gsub("ẞ", "ss"):gsub("ß", "ss")
-  return Addon.utf8Lower(cleaned)
+  return Addon.utf8Lower(Addon.cleanWord(word))
 end
 
 local function encode(value)
