@@ -2878,7 +2878,6 @@ function Addon.createPanel()
       event = event,
       questID = quest.id,
       title = quest.title,
-      name = quest.title,
       origin = "WordHunterWoW",
     }
     local ok, played = pcall(VoiceOver.Player.PlayNow, VoiceOver.Player, spokenClip)
